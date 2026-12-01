@@ -282,6 +282,7 @@ Developer/administrator reference docs live under [`docs/`](https://github.com/e
 | [RELEASE_CHECKLIST.md](https://github.com/exelearning/moodle-mod_exelearning/blob/main/docs/RELEASE_CHECKLIST.md) | Objective STABLE release gate. |
 | [AUDIT_FOLLOWUP.md](https://github.com/exelearning/moodle-mod_exelearning/blob/main/docs/AUDIT_FOLLOWUP.md) | Reconciliation of the comparative report against current code. |
 | [USER_GUIDE.md](https://github.com/exelearning/moodle-mod_exelearning/blob/main/docs/USER_GUIDE.md) | Teacher/admin step-by-step guide. |
+| [MIGRATION.md](https://github.com/exelearning/moodle-mod_exelearning/blob/main/docs/MIGRATION.md) | Migrating from mod_exeweb, mod_exescorm, SCORM and legacy `.elp`: what is kept, what is not. |
 
 ## Development
 

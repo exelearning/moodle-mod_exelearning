@@ -268,6 +268,14 @@ embedded editor:
 All style management happens on this settings page (the per-row buttons
 confirm destructive actions before applying them).
 
+### Migrating from other eXeLearning plugins
+
+Sites that still use `mod_exeweb` or `mod_exescorm` get a **Migrate to
+eXeLearning** page under *Site administration > Plugins > Activity modules*. It
+copies those activities into new eXeLearning activities without touching the
+originals. See [MIGRATION.md](MIGRATION.md) for what is kept and what is not,
+and for moving core SCORM activities and legacy `.elp` projects by hand.
+
 ---
 
 ## 8. FAQ and troubleshooting
