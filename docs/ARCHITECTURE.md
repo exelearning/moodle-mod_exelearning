@@ -130,4 +130,4 @@ reindexes (`php admin/cli/search.php`). Two adjacent integrations were considere
 
 `docs/EXTERNAL_SERVICES.md` · `docs/GRADEBOOK.md` · `docs/TRACKING.md` ·
 `docs/CONTENT_DOMAIN.md` · `docs/ELPX_PACKAGE.md` · `docs/EMBEDDED_EDITOR.md` · `docs/PRIVACY_BACKUP_FILES.md` ·
-`docs/RELEASE_CHECKLIST.md` · `docs/AUDIT_FOLLOWUP.md` · `research/decisiones/adr/`.
+`docs/RELEASE_CHECKLIST.md` · `docs/AUDIT_FOLLOWUP.md` · `docs/MIGRATION.md` · `research/decisiones/adr/`.
