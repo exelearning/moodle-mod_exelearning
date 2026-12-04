@@ -42,7 +42,8 @@ latest Moodle 5.x stable.
 | 4.5.x (LTS)           | Supported (minimum required version)      |
 | 5.0.x                 | Supported · default reference image       |
 | 5.1.x                 | Supported                                 |
-| 5.2.x (latest stable) | Supported · covered by CI                 |
+| 5.2.x                 | Supported · covered by CI                 |
+| 5.3.x (LTS)           | Supported · latest stable · covered by CI |
 
 Older Moodle releases (3.x, 4.0–4.4) are **not** supported because the plugin
 relies on the multi-grade-item API (`get_grade_item_names` and the
@@ -108,7 +109,7 @@ to complete the installation from the command line.
 ## Local development environment (Docker)
 
 A `docker-compose.yml` is provided to spin up a self-contained test environment
-based on `erseco/alpine-moodle:v5.0.7` + MariaDB:
+based on `erseco/alpine-moodle:v5.0.11` + MariaDB:
 
 ```bash
 cp .env.dist .env             # first time only
@@ -209,6 +210,30 @@ not offered and the editor endpoints answer 404. A leftover
 `moodledata/mod_exelearning/embedded_editor/` directory from older plugin
 versions is obsolete and ignored; it can be deleted manually at any time.
 
+The bundle is served only through `editor/static.php` (login and
+`moodle/course:manageactivities`), which never serves the editor's entry page:
+opened on its own, `index.html` fetches and opens any package named in its
+`?url=` query, on the Moodle origin. **Installation requirement: deny direct web
+access to `dist/`.** The shipped `dist/.htaccess` does this on Apache when
+`.htaccess` files are honoured (`AllowOverride`); nginx needs
+`location ^~ /mod/exelearning/dist/ { deny all; }` in the server block (prefix
+the path with Moodle's directory when it is not at the web root). The local
+Docker stack includes that rule; the release ZIP cannot configure your server.
+
+Check it after every installation, upgrade or web-server change, against each
+public hostname. The first request must print `200` (otherwise the URL is wrong
+and the rest proves nothing); the other two must print `403` or `404` (`200`
+means the bundle is exposed; a redirect or `5xx` is not a pass). From a source
+checkout, `bash scripts/check-editor-http.sh <Moodle URL>` runs the same three
+requests. Then confirm a teacher can still open and save in the editor.
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://your-moodle.example/moodle/mod/exelearning/pix/icon.svg
+curl -s -o /dev/null -w '%{http_code}\n' https://your-moodle.example/moodle/mod/exelearning/dist/static/index.html
+curl -s -o /dev/null -w '%{http_code}\n' https://your-moodle.example/moodle/mod/exelearning/dist/static/app/app.js
+```
+
+
 ## Gradebook behaviour
 
 When a teacher uploads a `.elpx`, the plugin extracts the package and detects
@@ -299,6 +324,7 @@ Developer/administrator reference docs live under [`docs/`](https://github.com/e
 | [RELEASE_CHECKLIST.md](https://github.com/exelearning/moodle-mod_exelearning/blob/main/docs/RELEASE_CHECKLIST.md) | Objective STABLE release gate. |
 | [AUDIT_FOLLOWUP.md](https://github.com/exelearning/moodle-mod_exelearning/blob/main/docs/AUDIT_FOLLOWUP.md) | Reconciliation of the comparative report against current code. |
 | [USER_GUIDE.md](https://github.com/exelearning/moodle-mod_exelearning/blob/main/docs/USER_GUIDE.md) | Teacher/admin step-by-step guide. |
+| [MIGRATION.md](https://github.com/exelearning/moodle-mod_exelearning/blob/main/docs/MIGRATION.md) | Migrating from mod_exeweb, mod_exescorm, SCORM and legacy `.elp`: what is kept, what is not. |
 
 ## Development
 

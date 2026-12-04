@@ -11,8 +11,8 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.58.2",
-    "@vitest/coverage-v8": "^5.0.5",
-    "happy-dom": "^21.0.3",
+    "@vitest/coverage-v8": "^5.1.2",
+    "happy-dom": "^21.0.4",
     "vitest": "^5.0.0"
   }
 }
