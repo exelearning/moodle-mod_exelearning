@@ -115,7 +115,7 @@ class behat_mod_exelearning extends behat_base {
 
     /**
      * Records the package page a learner left an activity on, as the viewer does when
-     * they move through the package (DEC-NNN-01).
+     * they move through the package (DEC-193-01).
      *
      * @Given /^"([^"]*)" left the eXeLearning activity "([^"]*)" on the package page "([^"]*)"$/
      * @param string $username Learner username.
@@ -135,7 +135,7 @@ class behat_mod_exelearning extends behat_base {
 
     /**
      * Commits visits through the same ingestion the viewer uses, so each one leaves an
-     * attempt and what is needed to continue it (DEC-NNN-01).
+     * attempt and what is needed to continue it (DEC-193-01).
      *
      * Required columns: activity, user, sessiontoken, status, objectid, score. Each row
      * is one visit in which the learner answered that iDevice.

@@ -406,7 +406,7 @@
      *   - awaitInteraction: hold every commit until the learner has interacted with an
      *     iDevice (default: true; see noteInteraction()).
      *   - cmi, itemscores: what the unfinished attempt this visit continues left behind
-     *     (DEC-NNN-01): its CMI values and its results by objectid. Absent when the visit
+     *     (DEC-193-01): its CMI values and its results by objectid. Absent when the visit
      *     starts a new attempt.
      *   - contentbase, location: URL the package is served from and the package page the
      *     visit opens on, for reportLocation(); without contentbase nothing is reported.
@@ -435,7 +435,7 @@
 
         var errCode = '0', cmi = {}, dirty = false, autoTimer = null;
         // A visit that continues an unfinished attempt starts from the state that attempt
-        // left behind (DEC-NNN-01). To the package runtime this is the same as coming back
+        // left behind (DEC-193-01). To the package runtime this is the same as coming back
         // to a page within one sitting: it reads cmi.suspend_data on LMSInitialize and
         // restores its results. Nothing is dirty yet, so nothing is sent until the
         // learner answers again.
@@ -469,7 +469,7 @@
         var answered = {};
         var seeds = {};
         // The results a continued attempt already holds, as the server stored them
-        // (DEC-NNN-01), banked exactly as if they had been captured earlier in this
+        // (DEC-193-01), banked exactly as if they had been captured earlier in this
         // sitting. They travel in the next commit, because the server recomputes the
         // overall from the full map; each is its iDevice's seed, so it counts as
         // answered again only when its score changes; and they are the baseline a
@@ -604,7 +604,7 @@
 
         // The package page the learner is on, relative to the package root. The package
         // brings its own menu, so the only way to reopen the page the learner left is to
-        // remember it here (DEC-NNN-01).
+        // remember it here (DEC-193-01).
         var contentbase = config.contentbase;
         var lastLocation = config.location || 'index.html';
         function reportLocation(href) {

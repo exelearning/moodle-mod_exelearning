@@ -157,7 +157,7 @@ final class backup_restore_test extends advanced_testcase {
     }
 
     /**
-     * A backup with user data carries where each learner left off (DEC-NNN-01): after the
+     * A backup with user data carries where each learner left off (DEC-193-01): after the
      * restore the learner reopens the same package page and continues the same attempt.
      * Without user data nothing of it is restored.
      */

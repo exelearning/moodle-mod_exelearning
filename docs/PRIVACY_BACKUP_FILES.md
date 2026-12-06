@@ -37,7 +37,7 @@ scores into the Moodle gradebook via `grade_update()`
 (`sessiontoken` exists in the table but is not exported — it is a per-visit
 correlation token, not user-identifying.)
 
-`exelearning_resume` (DEC-NNN-01) is the second user-data table: one row per
+`exelearning_resume` (DEC-193-01) is the second user-data table: one row per
 learner and activity with where they left off. It is declared field by field too.
 
 | Field | Meaning |

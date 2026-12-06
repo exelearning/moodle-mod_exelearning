@@ -649,7 +649,7 @@ function xmldb_exelearning_upgrade($oldversion) {
 
     // Stage 25 (2026120500): exelearning_resume, one row per learner and activity with
     // the package page they last opened and the SCORM state of their unfinished attempt
-    // (DEC-NNN-01). Existing attempts get no row: their state was never stored, so the
+    // (DEC-193-01). Existing attempts get no row: their state was never stored, so the
     // first visit after the upgrade starts a new attempt, as every visit did before.
     if ($oldversion < 2026120500) {
         $table = new xmldb_table('exelearning_resume');

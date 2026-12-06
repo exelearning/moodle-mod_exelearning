@@ -156,7 +156,7 @@ class restore_exelearning_activity_structure_step extends restore_activity_struc
     }
 
     /**
-     * Processes one exelearning_resume element: where a learner left off (DEC-NNN-01).
+     * Processes one exelearning_resume element: where a learner left off (DEC-193-01).
      *
      * @param array|object $data
      */

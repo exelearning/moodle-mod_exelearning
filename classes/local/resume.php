@@ -26,7 +26,7 @@ namespace mod_exelearning\local;
 
 /**
  * Remembers where each learner left off, so the next visit picks up from there
- * (DEC-NNN-01). One row per learner and activity in exelearning_resume holds two
+ * (DEC-193-01). One row per learner and activity in exelearning_resume holds two
  * independent things:
  *
  *  - the package page they last opened. The package brings its own menu and the viewer

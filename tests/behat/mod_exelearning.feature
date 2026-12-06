@@ -104,7 +104,7 @@ Feature: View a mod_exelearning activity and its attempts report
     And I should see "90.00 / 100.00"
     And I should see "30.00 / 100.00"
 
-  # Resuming (DEC-NNN-01, server-rendered, no @javascript): the viewer reopens the
+  # Resuming (DEC-193-01, server-rendered, no @javascript): the viewer reopens the
   # package page the learner left and continues their attempt while it is unfinished.
   # Both are decided on the server, so the non-JS driver can assert on the iframe src
   # and on the notice. The browser half (the tracker handing the state back to the

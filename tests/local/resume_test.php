@@ -24,7 +24,7 @@ global $CFG;
 require_once($CFG->dirroot . '/mod/exelearning/lib.php');
 
 /**
- * Tests for resuming where the learner left off (DEC-NNN-01): the package page they
+ * Tests for resuming where the learner left off (DEC-193-01): the package page they
  * last opened and the unfinished attempt they can continue.
  *
  * Attempts are produced through track::ingest(), the same pipeline the viewer uses, so

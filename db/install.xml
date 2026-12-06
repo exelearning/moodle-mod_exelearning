@@ -92,7 +92,7 @@
       </INDEXES>
     </TABLE>
 
-    <TABLE NAME="exelearning_resume" COMMENT="Where each learner left off in an activity: the package page they last opened and, while their latest attempt is unfinished, the SCORM state needed to continue it (DEC-NNN-01).">
+    <TABLE NAME="exelearning_resume" COMMENT="Where each learner left off in an activity: the package page they last opened and, while their latest attempt is unfinished, the SCORM state needed to continue it (DEC-193-01).">
       <FIELDS>
         <FIELD NAME="id"             TYPE="int"  LENGTH="10"  NOTNULL="true" SEQUENCE="true"/>
         <FIELD NAME="exelearningid"  TYPE="int"  LENGTH="10"  NOTNULL="true" SEQUENCE="false"/>

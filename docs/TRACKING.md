@@ -73,7 +73,7 @@ persists**: `ingest()` returns before any gradebook write
   known token, else allocates `MAX(attempt)+1` (`classes/local/attempts.php:182-206`).
   `view.php` mints a new token (`random_string(20)`) unless the visit continues the
   learner's unfinished attempt, in which case it hands that attempt's token back
-  (see [Resuming](#resuming-dec-nnn-01)).
+  (see [Resuming](#resuming-dec-193-01)).
 - **An attempt starts when the learner answers.** The package's runtime seeds every
   gradable iDevice with a score of 0 as soon as a page loads, which is byte-identical
   to a real answer worth 0. The tracker therefore sends nothing until a score is
@@ -120,7 +120,7 @@ persists**: `ingest()` returns before any gradebook write
   and the endpoint replies **HTTP 409** (`track.php:70-72`) — a conflict, not a 500.
   The web service surfaces the same condition as a warning (`save_track.php:140-147`).
 
-## Resuming (DEC-NNN-01)
+## Resuming (DEC-193-01)
 
 `exelearning_resume` holds one row per learner and activity
 (`classes/local/resume.php`). It keeps two independent things, both for learners

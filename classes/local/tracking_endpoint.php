@@ -68,7 +68,7 @@ final class tracking_endpoint {
      * @param string $mode grading|preview (DEC-0-06).
      * @param string $session Attempt token, groups the writes of one attempt: a new one
      *        per page load, or the stored one when the visit continues an attempt.
-     * @param array $resume What the visit resumes (DEC-NNN-01): `cmi` and `itemscores`
+     * @param array $resume What the visit resumes (DEC-193-01): `cmi` and `itemscores`
      *        (CMI values and results by objectid of the attempt it continues),
      *        `contentbase` and `location` (URL the package is served from and the package
      *        page it opens on). Empty when it resumes nothing.

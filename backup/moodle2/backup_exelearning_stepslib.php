@@ -78,7 +78,7 @@ class backup_exelearning_activity_structure_step extends backup_activity_structu
             'scaledscore', 'status', 'gradable', 'sessiontoken', 'timecreated', 'timemodified',
         ]);
 
-        // Where each learner left off (DEC-NNN-01). It travels with the attempts: without
+        // Where each learner left off (DEC-193-01). It travels with the attempts: without
         // it a restored unfinished attempt could not be continued.
         $resumes = new backup_nested_element('resumes');
         $resume = new backup_nested_element('resume', ['id'], [

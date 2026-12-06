@@ -70,7 +70,7 @@ if (!isset($payload['cmi']) || !is_array($payload['cmi'])) {
 }
 
 // The learner moved to another page of the package: remember it for their next visit
-// (DEC-NNN-01). A preview leaves no trace, like the rest of the tracking (DEC-0-06), and
+// (DEC-193-01). A preview leaves no trace, like the rest of the tracking (DEC-0-06), and
 // the guest account is shared.
 if (!$ispreview && !isguestuser() && isset($payload['location']) && is_string($payload['location'])) {
     \mod_exelearning\local\resume::save_location($exelearning, $context, (int) $USER->id, $payload['location']);

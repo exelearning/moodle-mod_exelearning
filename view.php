@@ -75,7 +75,7 @@ if ($showeditorbutton) {
     $PAGE->requires->js_call_amd('mod_exelearning/editor_modal', 'init', []);
 }
 
-// The "Start a new attempt" link (DEC-NNN-01): stop continuing the unfinished attempt,
+// The "Start a new attempt" link (DEC-193-01): stop continuing the unfinished attempt,
 // then come back on a clean URL so a reload or the Back button cannot start another.
 if (optional_param('newattempt', false, PARAM_BOOL)) {
     require_sesskey();
@@ -189,7 +189,7 @@ if (!$mainfile) {
     if ($lmsexportwarning !== null) {
         echo $OUTPUT->notification($lmsexportwarning, \core\output\notification::NOTIFY_WARNING);
     }
-    // Pick up where the learner left off (DEC-NNN-01). Only for a learner whose work is
+    // Pick up where the learner left off (DEC-193-01). Only for a learner whose work is
     // tracked: a preview leaves no trace (DEC-0-06) and the guest account is shared.
     $resumes = ($mode === 'grading') && has_capability('mod/exelearning:savetrack', $context) && !isguestuser();
     // Their latest attempt, while it is unfinished: this visit continues it.
@@ -384,7 +384,7 @@ if (!$mainfile) {
     // track.php on LMSCommit/LMSFinish.
     // One token groups all the commits of an attempt (DEC-0-07): a new one per page
     // load, or the stored one when this visit continues an unfinished attempt, so its
-    // commits land on that attempt and are not charged as another one (DEC-NNN-01).
+    // commits land on that attempt and are not charged as another one (DEC-193-01).
     $sessiontoken = $openattempt ? $openattempt->sessiontoken : random_string(20);
     $resumeconfig = [];
     if ($resumes) {

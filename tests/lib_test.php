@@ -293,7 +293,7 @@ final class lib_test extends advanced_testcase {
             'timemodified'  => time(),
         ]);
 
-        // And where a learner left off (DEC-NNN-01).
+        // And where a learner left off (DEC-193-01).
         $DB->insert_record('exelearning_resume', (object) [
             'exelearningid' => $instance->id,
             'userid'        => 2,

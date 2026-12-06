@@ -60,7 +60,7 @@ class provider implements
         ], 'privacy:metadata:exelearning_attempt');
 
         // Where each learner left off: the package page they last opened and the progress
-        // of their unfinished attempt (DEC-NNN-01).
+        // of their unfinished attempt (DEC-193-01).
         $collection->add_database_table('exelearning_resume', [
             'userid'       => 'privacy:metadata:exelearning_resume:userid',
             'location'     => 'privacy:metadata:exelearning_resume:location',
