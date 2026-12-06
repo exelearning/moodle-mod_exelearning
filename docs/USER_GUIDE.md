@@ -170,6 +170,11 @@ leaves the unfinished attempt as it is and begins another one with their next
 answer. An attempt that is finished is never continued: the next visit starts a
 new one.
 
+If you replace or edit the content while students have unfinished attempts, those
+attempts are not continued either: their results stay, and each student's next
+visit starts a new attempt on the new content. Keep that in mind if **Attempts
+allowed** is limited.
+
 ### SCORM-style completion ("pass to complete")
 
 If you set a **Grade to pass** greater than `0` and enable Moodle's

@@ -285,7 +285,7 @@ final class resume_test extends advanced_testcase {
         [$instance, , , $student] = $activity;
         $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete');
 
-        resume::forget_attempt((int) $instance->id, (int) $student->id);
+        $this->assertTrue(resume::forget_attempt($instance, (int) $student->id));
 
         $this->assertNull(resume::open_attempt($instance, (int) $student->id));
         $this->assertSame(2, $DB->count_records(
@@ -297,6 +297,147 @@ final class resume_test extends advanced_testcase {
         $open = resume::open_attempt($instance, (int) $student->id);
         $this->assertSame(2, $open->attempt);
         $this->assertSame('visit2', $open->sessiontoken);
+    }
+
+    /**
+     * A learner who has used every attempt allowed cannot give up the one they are in:
+     * no other could be started, so the unfinished one would be lost to them.
+     */
+    public function test_new_attempt_is_refused_when_none_is_left(): void {
+        global $DB;
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $DB->set_field('exelearning', 'maxattempt', 1, ['id' => $instance->id]);
+        $instance->maxattempt = 1;
+        $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete');
+
+        $this->assertFalse(resume::forget_attempt($instance, (int) $student->id));
+        $this->assertSame(1, resume::open_attempt($instance, (int) $student->id)->attempt);
+    }
+
+    /**
+     * Two viewers open on the same unfinished attempt share its session token. A commit
+     * from the one that loaded first does not know what the other recorded since: those
+     * results still count, in the attempt's score and on the next visit.
+     */
+    public function test_stale_viewer_keeps_the_results_recorded_since_it_loaded(): void {
+        global $DB;
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete');
+        // Both viewers continue the attempt. One answers the second iDevice...
+        $this->commit($activity, 'visit1', [self::FIRST => 40, self::SECOND => 100], 'incomplete', [self::SECOND]);
+        // ...then the other, where it still shows unanswered, improves the first one.
+        $this->commit($activity, 'visit1', [self::FIRST => 80, self::SECOND => 0], 'incomplete', [self::FIRST]);
+        // That viewer reported 40 as the attempt's score; the server says why it kept its own.
+        $this->assertDebuggingCalled();
+
+        $this->assertEqualsWithDelta(90.0, (float) $DB->get_field('exelearning_attempt', 'rawscore', [
+            'exelearningid' => $instance->id, 'userid' => $student->id, 'attempt' => 1, 'itemnumber' => 0,
+        ]), 0.001);
+        $open = resume::open_attempt($instance, (int) $student->id);
+        $this->assertEquals(
+            [self::FIRST => 80, self::SECOND => 100],
+            array_map(static fn(array $info) => $info['scorepct'], $open->itemscores)
+        );
+    }
+
+    /**
+     * Finishing is recorded when it happens. A gradable iDevice the teacher adds to the
+     * package afterwards does not turn a finished attempt back into an unfinished one,
+     * whose completed result a later visit could then lower.
+     */
+    public function test_finished_attempt_stays_finished_when_an_idevice_is_added(): void {
+        global $DB;
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $this->commit($activity, 'visit1', [self::FIRST => 100, self::SECOND => 100], 'passed');
+
+        $DB->insert_record('exelearning_grade_item', (object) [
+            'exelearningid' => $instance->id, 'itemnumber' => 99, 'objectid' => 'idevice-added-later',
+            'idevicetype' => 'trueorfalse', 'name' => 'Added later', 'timecreated' => time(), 'timemodified' => time(),
+        ]);
+
+        $this->assertNull(resume::open_attempt($instance, (int) $student->id));
+    }
+
+    /**
+     * A viewer left open on an earlier attempt can still commit. That does not take the
+     * place of what the learner's latest attempt needs to be continued.
+     */
+    public function test_commit_on_an_earlier_attempt_keeps_the_latest_one_resumable(): void {
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $this->commit($activity, 'visit1', [self::FIRST => 100, self::SECOND => 100], 'passed');
+        $this->commit($activity, 'visit2', [self::FIRST => 50], 'incomplete');
+
+        $this->commit($activity, 'visit1', [self::FIRST => 100, self::SECOND => 90], 'passed');
+
+        $open = resume::open_attempt($instance, (int) $student->id);
+        $this->assertSame(2, $open->attempt);
+        $this->assertSame('visit2', $open->sessiontoken);
+    }
+
+    /**
+     * What an attempt left behind describes the package it was made on. Once the teacher
+     * replaces or edits the package, a visit starts a new attempt instead of handing the
+     * old state to pages it was not made on.
+     */
+    public function test_attempt_is_not_continued_on_a_changed_package(): void {
+        global $DB;
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete');
+
+        $DB->set_field('exelearning', 'revision', $instance->revision + 1, ['id' => $instance->id]);
+        $instance = $DB->get_record('exelearning', ['id' => $instance->id], '*', MUST_EXIST);
+
+        $this->assertNull(resume::open_attempt($instance, (int) $student->id));
+    }
+
+    /**
+     * Remembering where the learner left off is an extra. When it cannot be stored (here
+     * the database refuses the text the package sent), the answer is still recorded and
+     * the commit runs to its end: the attempt's events are fired.
+     */
+    public function test_commit_succeeds_when_the_state_cannot_be_stored(): void {
+        [$instance, $course, $cm, $student] = $this->create_activity();
+        $events = $this->redirectEvents();
+
+        $result = track::ingest($instance, $course, $cm, (int) $student->id, [
+            'session'    => 'visit1',
+            'itemscores' => [self::FIRST => ['scorepct' => 40, 'weighted' => 100, 'title' => 'Quiz']],
+            'answered'   => [self::FIRST],
+            'cmi'        => [
+                'cmi.core.score.raw'     => '40',
+                'cmi.core.score.max'     => '100',
+                'cmi.core.lesson_status' => 'incomplete',
+                // Not valid UTF-8: no database stores it in a text column.
+                'cmi.suspend_data'       => "1. \"Quiz\xC3\x28\"; score: 40%; weighted: 100%",
+            ],
+        ], false);
+
+        $this->assertTrue($result['ok']);
+        $this->assertDebuggingCalled();
+        $this->assertSame(1, \mod_exelearning\local\attempts::count_user_attempts((int) $instance->id, (int) $student->id));
+        $started = array_filter($events->get_events(), static fn($e) => $e instanceof \mod_exelearning\event\attempt_started);
+        $this->assertCount(1, $started);
+    }
+
+    /**
+     * Only the pages the package's own menu leads to are remembered. Another HTML file
+     * of the package (an attached resource, an iDevice template) would reopen with no
+     * menu and no way back to the content.
+     */
+    public function test_html_file_that_is_not_a_page_is_not_remembered(): void {
+        [$instance, , , $student, $context] = $this->create_activity();
+        get_file_storage()->create_file_from_string([
+            'contextid' => $context->id, 'component' => 'mod_exelearning', 'filearea' => 'content',
+            'itemid' => (int) $instance->revision, 'filepath' => '/resources/', 'filename' => 'widget.html',
+        ], '<html></html>');
+
+        $this->assertFalse(resume::save_location($instance, $context, (int) $student->id, 'resources/widget.html'));
+        $this->assertNull(resume::location($instance, $context, (int) $student->id));
     }
 
     /**
@@ -346,14 +487,16 @@ final class resume_test extends advanced_testcase {
     }
 
     /**
-     * The stored results go back into the learner's page on their next visit, and their
-     * titles are whatever the browser sent: they are kept to a sane length.
+     * Commits one legacy visit whose result for the first iDevice carries the given title.
+     *
+     * @param array $activity Output of {@see self::create_activity()}.
+     * @param string $title Title the browser sent with the result.
      */
-    public function test_stored_result_titles_are_bounded(): void {
-        [$instance, $course, $cm, $student] = $this->create_activity();
+    private function commit_titled(array $activity, string $title): void {
+        [$instance, $course, $cm, $student] = $activity;
         track::ingest($instance, $course, $cm, (int) $student->id, [
             'session'    => 'visit1',
-            'itemscores' => [self::FIRST => ['scorepct' => 40, 'weighted' => 100, 'title' => str_repeat('é', 5000)]],
+            'itemscores' => [self::FIRST => ['scorepct' => 40, 'weighted' => 100, 'title' => $title]],
             'answered'   => [self::FIRST],
             'cmi'        => [
                 'cmi.core.score.raw'     => '40',
@@ -362,10 +505,35 @@ final class resume_test extends advanced_testcase {
                 'cmi.suspend_data'       => '1. "Quiz"; score: 40%; weighted: 100%',
             ],
         ], false);
+    }
+
+    /**
+     * The tracker tells a result carried over from another page by its exact title, so
+     * the title goes back to the learner's page whole, however long the browser sent it.
+     */
+    public function test_stored_result_titles_are_kept_whole(): void {
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $this->commit_titled($activity, str_repeat('é', 300));
 
         $open = resume::open_attempt($instance, (int) $student->id);
 
-        $this->assertSame(str_repeat('é', 255), $open->itemscores[self::FIRST]['title']);
+        $this->assertSame(str_repeat('é', 300), $open->itemscores[self::FIRST]['title']);
+    }
+
+    /**
+     * Results far larger than a real package's are not stored: the attempt is recorded
+     * and graded as usual, and the next visit starts a new one.
+     */
+    public function test_oversized_results_are_not_stored(): void {
+        global $DB;
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $this->commit_titled($activity, str_repeat('a', 1100000));
+
+        $this->assertNull(resume::open_attempt($instance, (int) $student->id));
+        $this->assertNull($DB->get_field('exelearning_resume', 'itemscores', ['exelearningid' => $instance->id]));
+        $this->assertSame(1, \mod_exelearning\local\attempts::count_user_attempts((int) $instance->id, (int) $student->id));
     }
 
     /**

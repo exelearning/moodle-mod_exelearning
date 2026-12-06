@@ -624,13 +624,15 @@
         }
         // load does not bubble, but a capturing listener on the document sees the iframe's:
         // the iframe is written to the page after this script runs.
+        var onFrameLoad = null;
         if (contentbase && typeof document !== 'undefined' && document.addEventListener) {
-            document.addEventListener('load', function (event) {
+            onFrameLoad = function (event) {
                 var frame = event.target;
                 if (!frame || frame.id !== 'exelearningobject') { return; }
                 // A page on another origin cannot be read, and is not a package page.
                 try { reportLocation(frame.contentWindow.location.href); } catch (e) { /* Not ours. */ }
-            }, true);
+            };
+            document.addEventListener('load', onFrameLoad, true);
         }
 
         var api = {
@@ -669,6 +671,7 @@
 
         function destroy() {
             if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
+            if (onFrameLoad) { document.removeEventListener('load', onFrameLoad, true); }
         }
 
         // Persist when the tab is closed (synchronous).

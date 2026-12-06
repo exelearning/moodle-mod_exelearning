@@ -39,8 +39,9 @@ namespace mod_exelearning\local;
  *    another.
  *
  * Everything here is validated against data the server owns before it is used: the page
- * must exist in the package and the attempt must still exist, be the learner's latest
- * and be unfinished. Nothing has to be cleaned up when an attempt is deleted.
+ * must be one of the package's, the package must be the revision the state was recorded
+ * on, and the attempt must still exist, be the learner's latest and be unfinished.
+ * Nothing has to be cleaned up when an attempt is deleted or the package is replaced.
  */
 final class resume {
     /**
@@ -53,8 +54,12 @@ final class resume {
     /** Longest package-relative page path stored (the column length). */
     private const LOCATION_LIMIT = 255;
 
-    /** Longest iDevice title kept with a stored result: it comes from the browser. */
-    private const TITLE_LIMIT = 255;
+    /**
+     * Largest results map stored, as JSON. Its titles come from the browser and go back
+     * to it whole (the tracker compares them), so the bound is on the map and only keeps
+     * an abusive payload out of the database.
+     */
+    private const RESULTS_LIMIT = 1048576;
 
     /**
      * Remembers the package page a learner moved to.
@@ -103,21 +108,37 @@ final class resume {
      * entry. An attempt whose results are not known by objectid is therefore not
      * resumable, and its next visit starts a new attempt as every visit used to.
      *
-     * @param int $exelearningid The activity instance id.
+     * The package's state is kept only while the attempt is unfinished. Finishing is
+     * recorded here, when it happens, and not worked out again on a later visit: a
+     * gradable iDevice added to the package afterwards would make a finished attempt
+     * look unfinished, and the visit would reopen a completed result. The results stay
+     * either way, for a viewer still open on the attempt (see with_held_scores()).
+     *
+     * @param \stdClass $exe The exelearning instance record.
      * @param int $userid The learner.
      * @param int $attempt The attempt the state belongs to.
-     * @param string $suspenddata The cmi.suspend_data of the commit just recorded.
+     * @param string $status The attempt's overall status after the commit just recorded.
+     * @param string $suspenddata The cmi.suspend_data of that commit.
      * @param array $itemscores The attempt's results, objectid => {scorepct, weighted,
      *        title}, already limited to the activity's own iDevices.
      * @return void
      */
     public static function save_state(
-        int $exelearningid,
+        \stdClass $exe,
         int $userid,
         int $attempt,
+        string $status,
         string $suspenddata,
         array $itemscores
     ): void {
+        global $DB;
+
+        // A viewer left open on an earlier attempt can still commit. The row describes
+        // the learner's latest attempt, the only one a visit continues: leave it alone.
+        $key = ['exelearningid' => $exe->id, 'userid' => $userid];
+        if ($attempt < (int) $DB->get_field('exelearning_attempt', 'MAX(attempt)', $key)) {
+            return;
+        }
         $held = [];
         foreach ($itemscores as $objectid => $info) {
             if (is_array($info)) {
@@ -125,17 +146,82 @@ final class resume {
                 $held[(string) $objectid] = [
                     'scorepct' => (float) ($info['scorepct'] ?? 0),
                     'weighted' => (float) ($info['weighted'] ?? 0),
-                    'title'    => is_scalar($info['title'] ?? '')
-                            ? \core_text::substr((string) ($info['title'] ?? ''), 0, self::TITLE_LIMIT) : '',
+                    'title'    => is_scalar($info['title'] ?? '') ? (string) ($info['title'] ?? '') : '',
                 ];
             }
         }
-        $resumable = $held !== [] && $suspenddata !== '' && strlen($suspenddata) <= self::SUSPEND_DATA_LIMIT;
-        self::save($exelearningid, $userid, [
+        $results = ($held !== []) ? json_encode($held) : false;
+        if (!is_string($results) || strlen($results) > self::RESULTS_LIMIT) {
+            $results = null;
+        }
+        $resumable = $results !== null && $suspenddata !== '' && strlen($suspenddata) <= self::SUSPEND_DATA_LIMIT
+                && !self::is_finished($exe, $userid, $attempt, $status);
+        self::save((int) $exe->id, $userid, [
             'attempt'     => $attempt,
+            'revision'    => (int) $exe->revision,
             'suspenddata' => $resumable ? $suspenddata : null,
-            'itemscores'  => $resumable ? json_encode($held) : null,
+            'itemscores'  => $results,
         ]);
+    }
+
+    /**
+     * Adds to a commit's results the ones its attempt already holds.
+     *
+     * A visit that continues an attempt reuses its session token, so two viewers can be
+     * open on the same attempt, each started with the results known when it loaded. The
+     * overall score is recomputed from the map a commit brings: without this, a commit
+     * from the viewer that loaded first would drop what the other recorded since.
+     *
+     * The commit's own value stands for an iDevice answered in its visit. For any other
+     * iDevice the held result is the newer one: the commit can only carry what its
+     * viewer was started with, or the 0 an unanswered iDevice seeds itself with.
+     *
+     * @param \stdClass $exe The exelearning instance record.
+     * @param int $userid The learner.
+     * @param int $attempt The attempt the commit writes to.
+     * @param array $itemscores The commit's results by objectid.
+     * @param array|null $answered The iDevices answered in the commit's visit, keyed by
+     *        objectid, or null when the client does not say.
+     * @return array The results the attempt's overall score is recomputed from.
+     */
+    public static function with_held_scores(
+        \stdClass $exe,
+        int $userid,
+        int $attempt,
+        array $itemscores,
+        ?array $answered
+    ): array {
+        global $DB;
+        if ($itemscores === []) {
+            return $itemscores;
+        }
+        $stored = $DB->get_record(
+            'exelearning_resume',
+            ['exelearningid' => $exe->id, 'userid' => $userid],
+            'attempt, revision, itemscores'
+        );
+        if (!$stored || (int) $stored->attempt !== $attempt || (int) $stored->revision !== (int) $exe->revision) {
+            return $itemscores;
+        }
+        $held = json_decode((string) $stored->itemscores, true);
+        foreach (is_array($held) ? $held : [] as $objectid => $info) {
+            if (!array_key_exists($objectid, $itemscores) || ($answered !== null && !isset($answered[$objectid]))) {
+                $itemscores[$objectid] = $info;
+            }
+        }
+        return $itemscores;
+    }
+
+    /**
+     * Whether a learner may give up their unfinished attempt and start another.
+     *
+     * @param \stdClass $exe The exelearning instance record.
+     * @param int $userid The learner.
+     * @return bool False once they have used every attempt allowed.
+     */
+    public static function can_start_new_attempt(\stdClass $exe, int $userid): bool {
+        $maxattempt = (int) ($exe->maxattempt ?? 0);
+        return $maxattempt === 0 || attempts::count_user_attempts((int) $exe->id, $userid) < $maxattempt;
     }
 
     /**
@@ -144,12 +230,19 @@ final class resume {
      * The attempt and its results stay as they are; only what a later visit would need
      * to continue it is dropped, so the choice survives a reload or the Back button.
      *
-     * @param int $exelearningid The activity instance id.
+     * Refused once the learner has used every attempt allowed: no other could be
+     * started, so the unfinished one would be lost to them.
+     *
+     * @param \stdClass $exe The exelearning instance record.
      * @param int $userid The learner.
-     * @return void
+     * @return bool Whether the attempt was given up.
      */
-    public static function forget_attempt(int $exelearningid, int $userid): void {
-        self::save($exelearningid, $userid, ['attempt' => 0, 'suspenddata' => null, 'itemscores' => null]);
+    public static function forget_attempt(\stdClass $exe, int $userid): bool {
+        if (!self::can_start_new_attempt($exe, $userid)) {
+            return false;
+        }
+        self::save((int) $exe->id, $userid, ['attempt' => 0, 'suspenddata' => null, 'itemscores' => null]);
+        return true;
     }
 
     /**
@@ -184,6 +277,11 @@ final class resume {
         if (!$stored || (string) $stored->suspenddata === '' || !is_array($itemscores) || $itemscores === []) {
             return null;
         }
+        // The state describes the package it was recorded on. A legacy payload names
+        // page-local slots: on a changed package they can belong to other iDevices.
+        if ((int) $stored->revision !== (int) $exe->revision) {
+            return null;
+        }
         $latest = (int) $DB->get_field('exelearning_attempt', 'MAX(attempt)', $key);
         if ($latest < 1 || $latest !== (int) $stored->attempt) {
             return null;
@@ -195,7 +293,7 @@ final class resume {
         if (!$overall || (string) $overall->sessiontoken === '' || empty($overall->gradable)) {
             return null;
         }
-        if (self::is_finished($exe, $userid, $overall)) {
+        if (self::is_finished($exe, $userid, $latest, (string) $overall->status)) {
             return null;
         }
         return (object) [
@@ -214,12 +312,13 @@ final class resume {
      *
      * @param \stdClass $exe The exelearning instance record.
      * @param int $userid The learner.
-     * @param \stdClass $overall The attempt's overall (itemnumber 0) row.
+     * @param int $attempt The attempt number.
+     * @param string $status The attempt's overall status.
      * @return bool
      */
-    private static function is_finished(\stdClass $exe, int $userid, \stdClass $overall): bool {
+    private static function is_finished(\stdClass $exe, int $userid, int $attempt, string $status): bool {
         global $DB;
-        if (!in_array((string) $overall->status, track::TERMINAL_STATUSES, true)) {
+        if (!in_array($status, track::TERMINAL_STATUSES, true)) {
             return false;
         }
         $gradable = $DB->count_records('exelearning_grade_item', ['exelearningid' => $exe->id, 'deleted' => 0]);
@@ -228,13 +327,15 @@ final class resume {
                FROM {exelearning_attempt} a
                JOIN {exelearning_grade_item} g ON g.exelearningid = a.exelearningid AND g.itemnumber = a.itemnumber
               WHERE a.exelearningid = ? AND a.userid = ? AND a.attempt = ? AND g.deleted = 0",
-            [$exe->id, $userid, $overall->attempt]
+            [$exe->id, $userid, $attempt]
         );
         return $answered >= $gradable;
     }
 
     /**
-     * Whether a location names an HTML page of the package as currently served.
+     * Whether a location names a page of the package as currently served: its front
+     * page or one under html/, the ones its menu leads to. Any other HTML file of the
+     * package (an attached resource, an iDevice template) would reopen with no menu.
      *
      * @param \stdClass $exe The exelearning instance record.
      * @param \context $context The activity context.
@@ -244,7 +345,8 @@ final class resume {
     private static function page_exists(\stdClass $exe, \context $context, string $location): bool {
         if (
             $location === '' || strlen($location) > self::LOCATION_LIMIT
-                || $location !== clean_param($location, PARAM_PATH) || !preg_match('/\.html?$/i', $location)
+                || $location !== clean_param($location, PARAM_PATH)
+                || !preg_match('#^(index|html/[^/]+)\.html$#', $location)
         ) {
             return false;
         }
@@ -279,7 +381,10 @@ final class resume {
             } catch (\dml_write_exception $e) {
                 // The position and the tracking commit travel in separate requests: the
                 // other one created the row first. Write into it.
-                $id = $DB->get_field('exelearning_resume', 'id', $key, MUST_EXIST);
+                $id = $DB->get_field('exelearning_resume', 'id', $key);
+                if ($id === false) {
+                    throw $e;
+                }
             }
         }
         $DB->update_record('exelearning_resume', (object) (['id' => $id] + $fields));

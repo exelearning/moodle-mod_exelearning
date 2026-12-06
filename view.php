@@ -56,8 +56,6 @@ if (!in_array($mode, ['grading', 'preview'], true)) {
 // itself, so a student can never reach preview regardless.
 $showpreviewtoggle = $canpreview;
 
-exelearning_view($exelearning, $course, $cm, $context);
-
 $pageurlparams = ['id' => $cm->id];
 if ($mode !== 'grading') {
     $pageurlparams['mode'] = $mode;
@@ -77,13 +75,17 @@ if ($showeditorbutton) {
 
 // The "Start a new attempt" link (DEC-193-01): stop continuing the unfinished attempt,
 // then come back on a clean URL so a reload or the Back button cannot start another.
+// The link is not offered to a learner with no attempts left, and the action refuses
+// them too. It comes before the view is logged: the redirect logs it once.
 if (optional_param('newattempt', false, PARAM_BOOL)) {
     require_sesskey();
     if (has_capability('mod/exelearning:savetrack', $context) && !isguestuser()) {
-        \mod_exelearning\local\resume::forget_attempt((int) $exelearning->id, (int) $USER->id);
+        \mod_exelearning\local\resume::forget_attempt($exelearning, (int) $USER->id);
     }
     redirect(new moodle_url('/mod/exelearning/view.php', ['id' => $cm->id]));
 }
+
+exelearning_view($exelearning, $course, $cm, $context);
 
 \mod_exelearning\local\package_manager::refresh_runtime($context->id, $exelearning);
 // Self-heal for programmatic uploads (e.g. the Moodle Playground `addModule`) that
@@ -366,9 +368,7 @@ if (!$mainfile) {
     // while they have attempts left.
     if ($openattempt) {
         $notice = get_string('resumeattempt', 'mod_exelearning', $openattempt->attempt);
-        $maxattempt = (int) ($exelearning->maxattempt ?? 0);
-        $used = \mod_exelearning\local\attempts::count_user_attempts($exelearning->id, $USER->id);
-        if ($maxattempt === 0 || $used < $maxattempt) {
+        if (\mod_exelearning\local\resume::can_start_new_attempt($exelearning, (int) $USER->id)) {
             $notice .= ' ' . html_writer::link(
                 new moodle_url('/mod/exelearning/view.php', ['id' => $cm->id, 'newattempt' => 1, 'sesskey' => sesskey()]),
                 get_string('resumeattempt_new', 'mod_exelearning')

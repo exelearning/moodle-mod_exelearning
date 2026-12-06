@@ -82,7 +82,7 @@ class backup_exelearning_activity_structure_step extends backup_activity_structu
         // it a restored unfinished attempt could not be continued.
         $resumes = new backup_nested_element('resumes');
         $resume = new backup_nested_element('resume', ['id'], [
-            'userid', 'location', 'attempt', 'suspenddata', 'itemscores', 'timemodified',
+            'userid', 'location', 'attempt', 'revision', 'suspenddata', 'itemscores', 'timemodified',
         ]);
 
         // Build the tree.

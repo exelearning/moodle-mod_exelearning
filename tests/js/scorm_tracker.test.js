@@ -1153,4 +1153,17 @@ describe('createScormApi: remembering the package page the learner is on', () =>
         frame.dispatchEvent(new Event('load'));
         expect(JSON.parse(xhr.lastPayload).location).toBe('html/unit-2.html');
     });
+
+    it('stops following the iframe once destroyed', () => {
+        const xhr = makeXhr(200);
+        const { destroy } = createScormApi(config(xhr));
+        document.body.innerHTML = '<iframe id="exelearningobject"></iframe>';
+        const frame = document.getElementById('exelearningobject');
+        Object.defineProperty(frame, 'contentWindow', {
+            value: { location: { href: BASE + 'html/unit-2.html' } },
+        });
+        destroy();
+        frame.dispatchEvent(new Event('load'));
+        expect(xhr.calls).toHaveLength(0);
+    });
 });
