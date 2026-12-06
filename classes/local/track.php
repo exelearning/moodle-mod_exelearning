@@ -236,6 +236,10 @@ class track {
                 }
             }
 
+            // A continued attempt can be open in two viewers at once (DEC-193-01): the
+            // results it already holds count too, not only those this commit brings.
+            $itemscores = resume::with_held_scores($exe, $userid, $attempt, $itemscores, $answered);
+
             // 1) Attempts + aggregated grade per iDevice (itemnumber > 0). When the
             // client names the answered iDevices, only those get a row, whatever the
             // source of the scores: the others carry the runtime's load seed of 0,
@@ -324,8 +328,25 @@ class track {
             }
 
             // Keep what a later visit needs to continue this attempt (DEC-193-01). Inside
-            // the lock, so it always describes the commit just recorded.
-            resume::save_state((int) $exe->id, $userid, $attempt, is_string($suspend) ? $suspend : '', $itemscores);
+            // the lock, so it always describes the commit just recorded. It is an extra:
+            // if it cannot be stored, the answer above is recorded all the same and the
+            // commit goes on to completion and its events.
+            try {
+                resume::save_state(
+                    $exe,
+                    $userid,
+                    $attempt,
+                    $overallstatus,
+                    is_string($suspend) ? $suspend : '',
+                    $itemscores
+                );
+            } catch (\Throwable $e) {
+                debugging(
+                    'mod_exelearning: the state of the attempt could not be stored, so a later visit will not '
+                        . 'continue it: ' . $e->getMessage(),
+                    DEBUG_DEVELOPER
+                );
+            }
 
             // Recalculate completion (completionpassgrade, SCORM style).
             $completion = new \completion_info($course);

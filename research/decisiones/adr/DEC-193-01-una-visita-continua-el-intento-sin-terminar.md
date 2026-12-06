@@ -56,15 +56,20 @@ Una tabla nueva, `exelearning_resume`, con una fila por actividad y alumno
 cuenta de invitado ni la leen ni la escriben.
 
 **La página.** El tracker informa de la ruta del iframe dentro del paquete en cada
-`load`. El servidor la guarda sólo si es un `.html` que existe en el paquete en su
-revisión actual, y la siguiente visita abre el iframe ahí. Funciona también con la
-calificación apagada. Un enlace del libro de calificaciones a un iDevice sigue abriendo
-la portada.
+`load`. El servidor la guarda sólo si es una página del paquete (la portada o una bajo
+`html/`) que existe en su revisión actual, y la siguiente visita abre el iframe ahí.
+Cualquier otro `.html` del paquete (un recurso adjunto, la plantilla de un iDevice) se
+abriría sin el menú. Funciona también con la calificación apagada. Un enlace del libro
+de calificaciones a un iDevice sigue abriendo la portada.
 
 **El intento.** Una visita continúa el **último** intento del alumno mientras no esté
 **terminado**. Está terminado cuando su estado es final (`passed`, `failed`,
 `completed`) **y** todos los iDevices calificables no eliminados tienen fila en ese
-intento. Un intento terminado no se reabre nunca.
+intento. Un intento terminado no se reabre nunca: que está terminado se anota en el envío
+que lo termina, que descarta el estado del paquete, y no se vuelve a calcular después.
+
+Tampoco se continúa un intento si el paquete ya no está en la revisión en la que se
+guardó su estado.
 
 Para continuarlo, el visor reutiliza su token de sesión (los envíos caen en el mismo
 intento y no cuentan para `maxattempt`) y arranca el tracker con lo que ese intento dejó:
@@ -72,9 +77,16 @@ intento y no cuentan para `maxattempt`) y arranca el tracker con lo que ese inte
 ([[DEC-5-01]]). `track::ingest()` guarda ese estado dentro de su bloqueo en cada envío.
 Si los resultados no se conocen por `objectid`, el intento no se reanuda.
 
+Como el token se comparte, puede haber dos visores abiertos sobre el mismo intento. Cada
+envío se combina con los resultados que el intento ya tiene guardados: vale el dato del
+envío para los iDevices respondidos en esa visita y el guardado para los demás. Un envío
+de un visor que sigue abierto en un intento anterior no sustituye el estado del último.
+Guardar el estado es accesorio: si falla, el envío se registra y califica igual.
+
 El alumno ve un aviso («Está continuando el intento N») con el enlace «Empezar un intento
 nuevo» mientras le queden intentos. El enlace es una acción con `sesskey` que borra el
-estado guardado (el intento y sus resultados se quedan) y redirige a la URL limpia.
+estado guardado (el intento y sus resultados se quedan) y redirige a la URL limpia. La
+acción se niega, igual que el enlace se oculta, si al alumno no le quedan intentos.
 
 No se construye un índice del lado de Moodle: el paquete trae su propio menú y
 `AGENTS.md` pide conservarlo.
@@ -93,6 +105,14 @@ No se construye un índice del lado de Moodle: el paquete trae su propio menú y
   página atribuiría un resultado al iDevice que ocupe esa posición. Por eso se guardan
   también los resultados por `objectid`: el tracker los usa como base para distinguir una
   entrada ganada en otra página de una respuesta en ésta.
+- **Calcular «terminado» en cada visita.** Era el primer diseño. La revisión de código
+  mostró que, si el docente añade un iDevice calificable al paquete, un intento
+  completado vuelve a parecer abierto y una visita posterior puede bajar su nota.
+- **Continuar un intento tras cambiar el paquete.** El formato heredado nombra posiciones
+  de página: en la revisión nueva pueden corresponder a otros iDevices.
+- **Recalcular la nota global sólo con lo que trae cada envío.** Con dos visores sobre
+  el mismo intento, el que cargó primero borraría de la nota lo que el otro respondió
+  después.
 - **Columnas nuevas en `exelearning_attempt`.** La posición existe aunque no haya intento
   (actividad sin calificar, [[DEC-126-01]]) y el estado es del alumno, no de cada intento.
 - **`cmi.core.lesson_location`.** El runtime no lo escribe; la página la conoce el visor.
@@ -109,6 +129,8 @@ No se construye un índice del lado de Moodle: el paquete trae su propio menú y
   se muestran sin responder y el aviso lo explica. Es un límite del paquete.
 - Un intento con iDevices calificables sin responder queda abierto indefinidamente; el
   alumno puede cerrarlo con «Empezar un intento nuevo».
+- Si el docente sustituye o edita el paquete, los intentos a medias no se continúan: la
+  siguiente visita empieza otro, que cuenta para `maxattempt`.
 - Un intento registrado con la calificación apagada no se continúa en uno calificable
   ([[DEC-124-03]]).
 - `exelearning_resume` son datos personales: se declara, exporta y borra en el proveedor
@@ -121,7 +143,9 @@ No se construye un índice del lado de Moodle: el paquete trae su propio menú y
 ## Verificación
 
 - `tests/local/resume_test.php`: página válida o no, intento abierto o terminado, último
-  intento, intento borrado, formato heredado, «empezar un intento nuevo».
+  intento, intento borrado, formato heredado, «empezar un intento nuevo» y su límite, dos
+  visores sobre el mismo intento, envío sobre un intento anterior, paquete cambiado,
+  iDevice añadido después de terminar y fallo al guardar el estado.
 - `tests/js/scorm_tracker.test.js` y `tests/js/scorm-runtime-integration.test.js`: el
   tracker arranca con el estado guardado y el runtime real del paquete lo restaura.
 - `tests/behat/mod_exelearning.feature`: el iframe se abre en la página guardada, el aviso

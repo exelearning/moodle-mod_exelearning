@@ -658,6 +658,7 @@ function xmldb_exelearning_upgrade($oldversion) {
         $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
         $table->add_field('location', XMLDB_TYPE_CHAR, '255', null, null, null, null);
         $table->add_field('attempt', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('revision', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
         $table->add_field('suspenddata', XMLDB_TYPE_TEXT, null, null, null, null, null);
         $table->add_field('itemscores', XMLDB_TYPE_TEXT, null, null, null, null, null);
         $table->add_field('timemodified', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
