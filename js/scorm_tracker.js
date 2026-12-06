@@ -515,6 +515,20 @@
             }
         }
 
+        // Whether the server recorded a commit. A 2xx status alone does not say so:
+        // track.php is a Moodle AJAX script, and Moodle answers a failed one (expired
+        // session, rejected key, database error) with HTTP 200 and the error in the
+        // body, as it would a login page. The endpoint's own answer always has "ok",
+        // also when it is false (the attempt is recorded, the gradebook refused the
+        // grade), so that is what tells them apart.
+        function recorded(xhr) {
+            if (xhr.status < 200 || xhr.status >= 300) { return false; }
+            try {
+                var answer = JSON.parse(xhr.responseText);
+                return !!answer && typeof answer.ok === 'boolean';
+            } catch (e) { return false; }
+        }
+
         function send(sync) {
             // Before the attempt starts there is nothing to persist: report success and
             // keep the values buffered for the first real commit.
@@ -533,16 +547,15 @@
                     xhr.send(payload);
                     // Synchronous: the status is known now. Keep dirty on failure so
                     // the buffered score is retried instead of being silently lost.
-                    if (xhr.status >= 200 && xhr.status < 300) { dirty = false; return true; }
+                    if (recorded(xhr)) { dirty = false; return true; }
                     return false;
                 }
-                // Async: clear dirty ONLY after the server confirms a 2xx response,
+                // Async: clear dirty ONLY after the server confirms it recorded the commit,
                 // and only if no newer value was buffered meanwhile. On failure dirty
                 // stays set so the next autocommit / beforeunload re-sends it (a failed
                 // autocommit must never silently drop a grade write to the gradebook).
                 xhr.onload = function () {
-                    if (xhr.status >= 200 && xhr.status < 300
-                            && JSON.stringify(cmi) === snapshot) {
+                    if (recorded(xhr) && JSON.stringify(cmi) === snapshot) {
                         dirty = false;
                     }
                 };

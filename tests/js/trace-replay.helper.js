@@ -119,6 +119,8 @@ export function replayScormTrace(trace, options) {
     function xhrFactory() {
         const xhr = {
             status,
+            // The endpoint's answer to a recorded commit; the tracker reads it.
+            responseText: '{"ok":true}',
             onload: null,
             onerror: null,
             open(method, url, async) { xhr._req = { method, url, async }; },

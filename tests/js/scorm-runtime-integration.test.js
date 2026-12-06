@@ -48,6 +48,7 @@ function hostSession() {
         clearTimeout: () => {},
         xhrFactory: () => ({
             status: 200,
+            responseText: '{"ok":true}',
             open() {},
             setRequestHeader() {},
             send(body) { posts.push(JSON.parse(body)); },

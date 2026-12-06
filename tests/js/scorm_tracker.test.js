@@ -33,10 +33,13 @@ const { parseSuspend, resolveObjectMap, captureItemScores, buildPayload, createS
  * Minimal XMLHttpRequest-like stub. Records calls and lets a test control the
  * resolved status and whether onload fires (async path).
  */
-function makeXhr(status, { fireLoad = true } = {}) {
+function makeXhr(status, { fireLoad = true, body = '{"ok":true}' } = {}) {
     const calls = [];
     const xhr = {
         status,
+        // What track.php answers when it records a commit; pass another body to stand
+        // in for anything else that can come back with the same status.
+        responseText: body,
         onload: null,
         onerror: null,
         open(method, url, async) { calls.push({ method, url, async }); },
@@ -465,6 +468,34 @@ describe('createScormApi state machine', () => {
         expect(api.LMSCommit()).toBe('false');
         expect(failing.calls.length).toBe(2);
         expect(failing.calls[1]).toMatchObject({ async: false }); // Commit is synchronous
+    });
+
+    it.each([
+        // Moodle answers a failed AJAX script (expired session, rejected key, database
+        // error) with HTTP 200 and the error in the body.
+        ['a Moodle error', '{"error":"Your session has timed out. Please log in again.","errorcode":"sessionexpired"}'],
+        ['a page that is not the endpoint answer', '<!DOCTYPE html><html><body>Log in</body></html>'],
+        ['an empty body', ''],
+    ])('keeps dirty when a 200 answer carries %s instead of the result of the commit', (label, body) => {
+        const rejected = makeXhr(200, { body });
+        const { api } = createScormApi(baseConfig({ xhrFactory: () => rejected }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        scheduled();                                   // async send: 200, but nothing was recorded
+        expect(rejected.calls.length).toBe(1);
+        // Still dirty: the next Commit sends the score again and reports the failure.
+        expect(api.LMSCommit()).toBe('false');
+        expect(rejected.calls.length).toBe(2);
+    });
+
+    it('takes a commit as saved when the endpoint answers, also when it could not publish the grade', () => {
+        // The attempt is recorded; ok is false because the gradebook refused the grade
+        // (a locked grade item). Sending it again would change nothing.
+        const xhr = makeXhr(200, { body: '{"ok":false,"attempt":1,"rawscore":80,"status":"completed"}' });
+        const { api } = createScormApi(baseConfig({ xhrFactory: () => xhr }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        scheduled();
+        expect(api.LMSCommit()).toBe('true');
+        expect(xhr.calls.length).toBe(1);
     });
 
     it('LMSFinish flushes synchronously and reports failure via LMSCommit', () => {

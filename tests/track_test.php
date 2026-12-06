@@ -615,6 +615,23 @@ final class track_test extends advanced_testcase {
     }
 
     /**
+     * The save_track web service passes on the session token its caller sends. One
+     * longer than the column it is stored in is cut to fit: the commit is recorded, and
+     * a later commit with the same token lands on the same attempt.
+     */
+    public function test_ingest_fits_a_long_session_token_to_its_column(): void {
+        [$instance, $student] = $this->create_activity_with_student();
+        // 76 characters; exelearning_attempt.sessiontoken holds 40.
+        $token = str_repeat('mobile-app-session-', 4);
+
+        $first = $this->submit_two_idevice_visit($instance, $student, $token, 50.0, 50.0, null);
+        $second = $this->submit_two_idevice_visit($instance, $student, $token, 100.0, 50.0, null);
+
+        $this->assertSame([1, 1], [$first['attempt'], $second['attempt']]);
+        $this->assertSame(1, \mod_exelearning\local\attempts::count_user_attempts($instance->id, $student->id));
+    }
+
+    /**
      * Returns the rows recorded for one attempt as itemnumber => rawscore.
      *
      * @param \stdClass $instance

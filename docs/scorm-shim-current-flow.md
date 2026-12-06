@@ -30,8 +30,12 @@ The iframe keeps the permissions documented in [TRACKING](TRACKING.md).
 4. Nothing is sent until the learner interacts with an iDevice and a score is then
    written on that page, so the load-time 0 seeds never create an attempt. From then
    on `LMSCommit` sends the buffered state immediately; a 500 ms autocommit also
-   persists critical changes. The host flushes on `beforeunload`. Failed HTTP
-   writes keep the buffer dirty for the next send.
+   persists critical changes. The host flushes on `beforeunload`. A write the
+   endpoint did not record keeps the buffer dirty for the next send. That is a
+   failed HTTP status, and also a 200 that is not the endpoint's own answer:
+   Moodle reports a failed AJAX script (an expired session, a rejected key, a
+   database error) with HTTP 200 and the error in the body, so the tracker
+   reads the body and takes a commit as recorded only when it carries `ok`.
 5. `track.php` validates login, activity permissions and the sesskey in the JSON
    body, then calls `track::ingest()`. `save_track` uses the same ingestion service.
 6. The service acknowledges preview and ungraded activity requests without writes

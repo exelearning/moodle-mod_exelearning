@@ -53,6 +53,9 @@ class track {
     /** Most entries a client-supplied itemscores map or answered list may carry. */
     private const MAX_CLIENT_ITEMS = 1000;
 
+    /** Length of exelearning_attempt.sessiontoken (db/install.xml). */
+    private const SESSION_TOKEN_LENGTH = 40;
+
     /**
      * Ingests a SCORM tracking payload: records the attempt, routes per-iDevice
      * scores and updates the gradebook + completion. Shared by the web `track.php`
@@ -89,9 +92,11 @@ class track {
         require_once($CFG->libdir . '/completionlib.php');
 
         $cmi = (isset($payload['cmi']) && is_array($payload['cmi'])) ? $payload['cmi'] : [];
-        // Page-load session token (DEC-0-07): groups auto-commits into one attempt.
+        // Page-load session token (DEC-0-07): groups auto-commits into one attempt. The
+        // viewer's is 20 characters; a caller of the web service chooses its own, and one
+        // that does not fit exelearning_attempt.sessiontoken would fail the insert.
         $sessiontoken = isset($payload['session'])
-                ? substr(clean_param((string) $payload['session'], PARAM_ALPHANUMEXT), 0, 255) : '';
+                ? substr(clean_param((string) $payload['session'], PARAM_ALPHANUMEXT), 0, self::SESSION_TOKEN_LENGTH) : '';
         $rawscore = $cmi['cmi.core.score.raw'] ?? $cmi['cmi.score.raw'] ?? null;
         $maxscore = $cmi['cmi.core.score.max'] ?? $cmi['cmi.score.max'] ?? null;
         $status   = $cmi['cmi.core.lesson_status'] ?? $cmi['cmi.completion_status'] ?? null;
