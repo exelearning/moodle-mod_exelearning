@@ -326,7 +326,7 @@ final class package_manager {
      * A project saved by eXeLearning 2.x (`.elp`) is a ZIP too, with `contentv3.xml`
      * where a v4 package has `content.xml`. It gets its own reason so the form can say
      * how to convert it instead of only calling the file invalid (exelearning issue
-     * 2729). Converting it is the editor's job, not this plugin's (DEC-16-01).
+     * 2729). Converting it is the editor's job, not this plugin's (DEC-194-02).
      *
      * @param \stored_file $file The uploaded package (.elpx or .zip).
      * @return string|null `err_legacyelp`, `err_nocontentxml`, or null for a v4 package.

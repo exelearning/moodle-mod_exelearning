@@ -30,7 +30,7 @@ require_once($CFG->dirroot . '/mod/exelearning/lib.php');
 require_once($CFG->libdir . '/gradelib.php');
 
 /**
- * Tests for the attempt history migrator (DEC-NNN-01).
+ * Tests for the attempt history migrator (DEC-194-01).
  *
  * mod_exescorm is not installed in CI. As in the grade migrator's tests, an assign
  * activity stands in for the source, which the migrator addresses by frankenstyle: it

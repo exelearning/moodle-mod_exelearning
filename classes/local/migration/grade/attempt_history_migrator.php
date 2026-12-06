@@ -28,7 +28,7 @@ use mod_exelearning\local\attempts;
 
 /**
  * Turns the SCORM attempts of a source activity into attempts of the migrated one
- * (DEC-NNN-01), so its attempts report does not start empty and a later recalculation
+ * (DEC-194-01), so its attempts report does not start empty and a later recalculation
  * has a history to recalculate from.
  *
  * The mapping, one overall attempt (itemnumber 0) per SCORM attempt:

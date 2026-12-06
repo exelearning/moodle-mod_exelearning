@@ -75,7 +75,7 @@ final class activity_builder {
             'gradepass'           => 0,
             // A SCORM source brings its "Attempts grading" setting, whose four values
             // are these same four: the migrated history is aggregated as it was
-            // (DEC-NNN-01). Any other source starts with the default.
+            // (DEC-194-01). Any other source starts with the default.
             'grademethod'         => in_array((int) ($source->whatgrade ?? -1), self::SOURCE_GRADE_METHODS, true)
                     ? (int) $source->whatgrade : attempts::GRADE_HIGHEST,
             'gradedisplaytype'    => 0,

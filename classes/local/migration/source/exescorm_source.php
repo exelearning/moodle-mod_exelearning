@@ -99,7 +99,7 @@ final class exescorm_source implements source_interface {
      */
     public function list_sources(): array {
         global $DB;
-        // The two grading settings are what the attempt history is migrated with (DEC-NNN-01).
+        // The two grading settings are what the attempt history is migrated with (DEC-194-01).
         $sql = source_query::build('exescorm', 'a.exescormtype, a.reference, a.grademethod, a.whatgrade');
         return array_values($DB->get_records_sql($sql, [
             'moduleid'  => $DB->get_field('modules', 'id', ['name' => 'exescorm'], MUST_EXIST),

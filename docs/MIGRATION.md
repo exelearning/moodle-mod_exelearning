@@ -13,7 +13,7 @@ migration tool.
 | Legacy `.elp` projects or ELP files in File resources | [Manual](#4-legacy-elp-projects-and-elp-files-in-resources) | No |
 
 The behaviour described here is defined by `classes/local/migration/` and
-`admin/migrate.php`; the design records are DEC-13-05, DEC-13-12 and DEC-NNN-01 under
+`admin/migrate.php`; the design records are DEC-13-05, DEC-13-12 and DEC-194-01 under
 `research/decisiones/adr/`.
 
 ## 1. Before you start
@@ -95,7 +95,7 @@ plugin deletes its data.
 ### Attempt history (`mod_exescorm`)
 
 After copying the final grades, the tool turns each learner's SCORM attempts into
-attempts of the new activity (`attempt_history_migrator`, DEC-NNN-01). They appear in
+attempts of the new activity (`attempt_history_migrator`, DEC-194-01). They appear in
 its **Attempts report**, and the learner's later attempts are numbered after them and
 graded together with them. Without the history, the learner's next attempt would be
 their only one and its score would replace the grade that was copied.
@@ -175,7 +175,7 @@ The activity form gives these steps under the package field, because the file pi
 turns an `.elp` down by its extension before the form can explain why. A legacy project
 or export that does reach the form (for example inside a `.zip`) is rejected with a
 message that names the cause and the same steps, instead of the generic "not a valid
-package". The plugin does not convert legacy projects itself (DEC-16-01).
+package". The plugin does not convert legacy projects itself (DEC-194-02).
 
 ## 5. Checklist after migrating
 
@@ -235,7 +235,7 @@ not loss of the originals.
   a raw grade. Before relying on it unattended, validate on real data: grade overrides
   and locks in the source, scales instead of points, hidden grades, users no longer
   enrolled, and courses whose category aggregation depends on the old item.
-- **Attempts.** `mod_exescorm` attempts are migrated since DEC-NNN-01, with the mapping
+- **Attempts.** `mod_exescorm` attempts are migrated since DEC-194-01, with the mapping
   and limits in [Attempt history](#attempt-history-mod_exescorm): a written
   specification, a fixture recorded from a real package and PHPUnit tests that compare
   the gradebook before and after. What is still not mapped is per-iDevice detail,
