@@ -68,10 +68,12 @@ persists**: `ingest()` returns before any gradebook write
 
 ## Attempt model (DEC-0-07)
 
-- **One attempt per page load.** The shim mints a random `session` token
-  (`random_string(20)`, `view.php:531`) and stamps every auto-commit of that page
-  view with it. `resolve_attempt_number()` reuses the attempt for a known token,
-  else allocates `MAX(attempt)+1` (`classes/local/attempts.php:182-206`).
+- **One attempt per session token.** The shim stamps every auto-commit of a page
+  view with a `session` token. `resolve_attempt_number()` reuses the attempt for a
+  known token, else allocates `MAX(attempt)+1` (`classes/local/attempts.php:182-206`).
+  `view.php` mints a new token (`random_string(20)`) unless the visit continues the
+  learner's unfinished attempt, in which case it hands that attempt's token back
+  (see [Resuming](#resuming-dec-nnn-01)).
 - **An attempt starts when the learner answers.** The package's runtime seeds every
   gradable iDevice with a score of 0 as soon as a page loads, which is byte-identical
   to a real answer worth 0. The tracker therefore sends nothing until a score is
@@ -117,6 +119,54 @@ persists**: `ingest()` returns before any gradebook write
   `error => 'maxattemptsreached'` (`track.php` ingest at `classes/local/track.php:148-163`)
   and the endpoint replies **HTTP 409** (`track.php:70-72`) — a conflict, not a 500.
   The web service surfaces the same condition as a warning (`save_track.php:140-147`).
+
+## Resuming (DEC-NNN-01)
+
+`exelearning_resume` holds one row per learner and activity
+(`classes/local/resume.php`). It keeps two independent things, both for learners
+with `mod/exelearning:savetrack` in grading mode; a preview and the guest account
+never read or write it.
+
+- **The package page.** The tracker reports the iframe's package-relative path on
+  every iframe `load` (`reportLocation()` in `js/scorm_tracker.js`); `track.php`
+  stores it only when it names an `.html` file of the package at the current
+  revision, which also keeps a traversal or an absolute URL out. The next visit
+  opens the iframe on that page, also when the activity is not graded. A gradebook
+  deep link (`idevice` parameter) still lands on the front page, and a page removed
+  by a package update falls back to it.
+- **The unfinished attempt.** Inside the ingest lock, `track::ingest()` saves what
+  the attempt left behind: the last `cmi.suspend_data` and the attempt's results by
+  objectid. `resume::open_attempt()` offers them to the next visit while the attempt
+  is the learner's latest and is **not finished**. An attempt is finished when its
+  status is final (`passed`, `failed`, `completed`) **and** every non-deleted
+  gradable iDevice has a row in it. Both are needed because the package decides its
+  status from the pages opened so far, so a multi-page package reports a final
+  status after its first page. A finished attempt is never reopened, so a completed
+  result cannot be lowered by a later visit.
+
+A visit that continues an attempt gets its session token, so commits land on the
+same attempt and are not charged against `maxattempt`. The tracker starts with the
+stored `cmi.suspend_data` and `cmi.core.lesson_status` in its buffer, which is what
+the package runtime reads in `LMSInitialize` to restore its own results, and with
+the stored results banked by objectid: they travel in the next commit (the overall
+is recomputed from the full map) and act as seeds, so a restored iDevice counts as
+answered again only when its score changes. The map is also what makes a legacy
+payload safe to hand back: it names page-local slots, and the map says which iDevice
+owns each entry. An attempt whose results are not known by objectid is not resumed.
+
+The learner sees a notice ("You are continuing attempt N") because the package draws
+its activities unanswered again: iDevices do not redraw earlier answers, only the
+results are kept. While attempts remain, the notice links to **Start a new
+attempt**, a sesskey-protected action that drops the stored state (the attempt and
+its results stay) and redirects to the clean viewer URL.
+
+Deleting an attempt needs no cleanup here: the stored state is checked against
+`exelearning_attempt` every time it is read. The row is user data and follows the
+attempts through privacy export/deletion, backup/restore, course reset and instance
+deletion ([PRIVACY_BACKUP_FILES](PRIVACY_BACKUP_FILES.md)).
+
+The `save_track` web service (mobile app) is unchanged: it keeps the session token
+its caller sends.
 
 ## Security model — threats and mitigations
 

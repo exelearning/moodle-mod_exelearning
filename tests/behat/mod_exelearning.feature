@@ -104,6 +104,50 @@ Feature: View a mod_exelearning activity and its attempts report
     And I should see "90.00 / 100.00"
     And I should see "30.00 / 100.00"
 
+  # Resuming (DEC-NNN-01, server-rendered, no @javascript): the viewer reopens the
+  # package page the learner left and continues their attempt while it is unfinished.
+  # Both are decided on the server, so the non-JS driver can assert on the iframe src
+  # and on the notice. The browser half (the tracker handing the state back to the
+  # package) is covered by Vitest against the real runtime.
+  Scenario: A student reopens the activity on the package page they left
+    Given the following "activities" exist:
+      | activity    | name            | course | idnumber | packagefilepath                                |
+      | exelearning | Multi-page unit | C1     | exemp    | research/fixtures/elpx/multipage-gradable.elpx |
+    And "student1" left the eXeLearning activity "exemp" on the package page "html/page-2.html"
+    When I am on the "Multi-page unit" "exelearning activity" page logged in as student1
+    Then the "src" attribute of "iframe#exelearningobject" "css_element" should contain "/html/page-2.html"
+    # Each learner has their own position: nobody else is moved.
+    When I am on the "Multi-page unit" "exelearning activity" page logged in as teacher1
+    Then the "src" attribute of "iframe#exelearningobject" "css_element" should contain "/index.html"
+
+  Scenario: A student continues an unfinished attempt or starts a new one
+    Given the following "activities" exist:
+      | activity    | name            | course | idnumber | packagefilepath                                |
+      | exelearning | Multi-page unit | C1     | exemp    | research/fixtures/elpx/multipage-gradable.elpx |
+    And the following eXeLearning visits exist:
+      | activity | user     | sessiontoken | status     | objectid        | score |
+      | exemp    | student1 | first-visit  | incomplete | idevice-tf-0001 | 80    |
+    When I am on the "Multi-page unit" "exelearning activity" page logged in as student1
+    Then I should see "You are continuing attempt 1"
+    When I follow "Start a new attempt"
+    Then I should not see "You are continuing attempt"
+    # The choice sticks: coming back does not reopen the attempt they left behind.
+    When I am on the "Multi-page unit" "exelearning activity" page
+    Then I should not see "You are continuing attempt"
+    And I should see "Attempts used: 1"
+
+  Scenario: A finished attempt is not continued
+    Given the following "activities" exist:
+      | activity    | name            | course | idnumber | packagefilepath                                |
+      | exelearning | Multi-page unit | C1     | exemp    | research/fixtures/elpx/multipage-gradable.elpx |
+    And the following eXeLearning visits exist:
+      | activity | user     | sessiontoken | status    | objectid           | score |
+      | exemp    | student1 | first-visit  | passed    | idevice-tf-0001    | 80    |
+      | exemp    | student1 | first-visit  | passed    | idevice-guess-0002 | 90    |
+    When I am on the "Multi-page unit" "exelearning activity" page logged in as student1
+    Then I should not see "You are continuing attempt"
+    And I should see "Attempts used: 1"
+
   # Delete flow (DEC-0-07 phase 2, server-rendered, no @javascript): the delete
   # link carries its own server-side sesskey in the URL. Following it renders the
   # confirmation page; pressing Continue exercises the capability + sesskey +

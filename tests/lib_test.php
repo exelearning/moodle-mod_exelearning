@@ -293,9 +293,18 @@ final class lib_test extends advanced_testcase {
             'timemodified'  => time(),
         ]);
 
+        // And where a learner left off (DEC-NNN-01).
+        $DB->insert_record('exelearning_resume', (object) [
+            'exelearningid' => $instance->id,
+            'userid'        => 2,
+            'location'      => 'index.html',
+            'timemodified'  => time(),
+        ]);
+
         $this->assertTrue(exelearning_delete_instance($instance->id));
 
         $this->assertFalse($DB->record_exists('exelearning', ['id' => $instance->id]));
+        $this->assertFalse($DB->record_exists('exelearning_resume', ['exelearningid' => $instance->id]));
         $this->assertSame(0, $DB->count_records(
             'exelearning_grade_item',
             ['exelearningid' => $instance->id]

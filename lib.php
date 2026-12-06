@@ -313,6 +313,7 @@ function exelearning_delete_instance($id) {
     }
 
     $DB->delete_records('exelearning_attempt', ['exelearningid' => $id]);
+    $DB->delete_records('exelearning_resume', ['exelearningid' => $id]);
     $DB->delete_records('exelearning_grade_item', ['exelearningid' => $id]);
     $DB->delete_records('exelearning', ['id' => $id]);
 
@@ -406,6 +407,8 @@ function exelearning_reset_userdata($data) {
     );
     foreach ($instanceids as $instanceid) {
         $DB->delete_records('exelearning_attempt', ['exelearningid' => $instanceid]);
+        // Where each learner left off goes with their attempts (DEC-NNN-01).
+        $DB->delete_records('exelearning_resume', ['exelearningid' => $instanceid]);
     }
 
     // Clear the gradebook so attempt deletion and grades stay consistent.

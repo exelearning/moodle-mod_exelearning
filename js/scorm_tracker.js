@@ -405,10 +405,16 @@
      *   - bindUnload: wire a beforeunload synchronous flush (default: true in a browser).
      *   - awaitInteraction: hold every commit until the learner has interacted with an
      *     iDevice (default: true; see noteInteraction()).
+     *   - cmi, itemscores: what the unfinished attempt this visit continues left behind
+     *     (DEC-NNN-01): its CMI values and its results by objectid. Absent when the visit
+     *     starts a new attempt.
+     *   - contentbase, location: URL the package is served from and the package page the
+     *     visit opens on, for reportLocation(); without contentbase nothing is reported.
      *
      * @param {Object} config
-     * @returns {{api: Object, destroy: Function, noteInteraction: Function}} api is window.API;
-     *          destroy clears the timer; noteInteraction records a learner interaction.
+     * @returns {{api: Object, destroy: Function, noteInteraction: Function, reportLocation: Function}}
+     *          api is window.API; destroy clears the timer; noteInteraction records a learner
+     *          interaction; reportLocation records the package page the learner is on.
      */
     function createScormApi(config) {
         config = config || {};
@@ -428,6 +434,14 @@
         var awaitInteraction = config.awaitInteraction !== false;
 
         var errCode = '0', cmi = {}, dirty = false, autoTimer = null;
+        // A visit that continues an unfinished attempt starts from the state that attempt
+        // left behind (DEC-NNN-01). To the package runtime this is the same as coming back
+        // to a page within one sitting: it reads cmi.suspend_data on LMSInitialize and
+        // restores its results. Nothing is dirty yet, so nothing is sent until the
+        // learner answers again.
+        for (var stored in (config.cmi || {})) {
+            if (config.cmi.hasOwnProperty(stored)) { cmi[stored] = String(config.cmi[stored]); }
+        }
         // Everything banked so far from cmi.suspend_data, keyed by objectid (both
         // payload formats converge on it; see captureItemScores).
         var prevSuspend = {};
@@ -454,6 +468,21 @@
         // iDevice's score when first captured, so a changed score counts too.
         var answered = {};
         var seeds = {};
+        // The results a continued attempt already holds, as the server stored them
+        // (DEC-NNN-01), banked exactly as if they had been captured earlier in this
+        // sitting. They travel in the next commit, because the server recomputes the
+        // overall from the full map; each is its iDevice's seed, so it counts as
+        // answered again only when its score changes; and they are the baseline a
+        // legacy payload needs to tell an entry earned on another page from an answer
+        // on this one (see captureItemScores).
+        for (var held in (config.itemscores || {})) {
+            if (config.itemscores.hasOwnProperty(held)) {
+                var banked = config.itemscores[held];
+                itemScores[held] = { scorepct: banked.scorepct, weighted: banked.weighted, title: banked.title };
+                prevSuspend[held] = itemScores[held];
+                seeds[held] = banked.scorepct;
+            }
+        }
 
         // Record a learner interaction when it happened inside an iDevice. Navigation
         // and clicks elsewhere in the package do not answer anything.
@@ -573,6 +602,37 @@
             prevSuspend = result.prev;
         }
 
+        // The package page the learner is on, relative to the package root. The package
+        // brings its own menu, so the only way to reopen the page the learner left is to
+        // remember it here (DEC-NNN-01).
+        var contentbase = config.contentbase;
+        var lastLocation = config.location || 'index.html';
+        function reportLocation(href) {
+            if (!contentbase || typeof href !== 'string' || href.indexOf(contentbase) !== 0) { return; }
+            var path;
+            try {
+                path = decodeURIComponent(href.slice(contentbase.length).split(/[?#]/)[0]) || 'index.html';
+            } catch (e) { return; }
+            if (path === lastLocation) { return; }
+            lastLocation = path;
+            try {
+                var xhr = xhrFactory();
+                xhr.open('POST', trackurl, true);
+                xhr.setRequestHeader('Content-Type', 'application/json');
+                xhr.send(JSON.stringify({ id: cmid, sesskey: sesskey, cmi: {}, location: path }));
+            } catch (e) { /* Losing one position update is harmless. */ }
+        }
+        // load does not bubble, but a capturing listener on the document sees the iframe's:
+        // the iframe is written to the page after this script runs.
+        if (contentbase && typeof document !== 'undefined' && document.addEventListener) {
+            document.addEventListener('load', function (event) {
+                var frame = event.target;
+                if (!frame || frame.id !== 'exelearningobject') { return; }
+                // A page on another origin cannot be read, and is not a package page.
+                try { reportLocation(frame.contentWindow.location.href); } catch (e) { /* Not ours. */ }
+            }, true);
+        }
+
         var api = {
             LMSInitialize:   function () { watchDocument(getScoringDocument()); return 'true'; },
             LMSFinish:       function () { send(true); return 'true'; },
@@ -619,7 +679,7 @@
             });
         }
 
-        return { api: api, destroy: destroy, noteInteraction: noteInteraction };
+        return { api: api, destroy: destroy, noteInteraction: noteInteraction, reportLocation: reportLocation };
     }
 
     var exp = {

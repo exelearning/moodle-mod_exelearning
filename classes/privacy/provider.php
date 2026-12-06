@@ -59,6 +59,17 @@ class provider implements
             'timemodified' => 'privacy:metadata:exelearning_attempt:timemodified',
         ], 'privacy:metadata:exelearning_attempt');
 
+        // Where each learner left off: the package page they last opened and the progress
+        // of their unfinished attempt (DEC-NNN-01).
+        $collection->add_database_table('exelearning_resume', [
+            'userid'       => 'privacy:metadata:exelearning_resume:userid',
+            'location'     => 'privacy:metadata:exelearning_resume:location',
+            'attempt'      => 'privacy:metadata:exelearning_resume:attempt',
+            'suspenddata'  => 'privacy:metadata:exelearning_resume:suspenddata',
+            'itemscores'   => 'privacy:metadata:exelearning_resume:itemscores',
+            'timemodified' => 'privacy:metadata:exelearning_resume:timemodified',
+        ], 'privacy:metadata:exelearning_resume');
+
         // The instance row records which user last edited the activity settings.
         $collection->add_database_table('exelearning', [
             'usermodified' => 'privacy:metadata:exelearning:usermodified',
@@ -119,18 +130,21 @@ class provider implements
     public static function get_contexts_for_userid(int $userid): contextlist {
         $contextlist = new contextlist();
 
-        $sql = "SELECT ctx.id
-                  FROM {exelearning_attempt} a
-                  JOIN {exelearning} e ON e.id = a.exelearningid
-                  JOIN {course_modules} cm ON cm.instance = e.id
-                  JOIN {modules} m ON m.id = cm.module AND m.name = :modname
-                  JOIN {context} ctx ON ctx.instanceid = cm.id AND ctx.contextlevel = :modlevel
-                 WHERE a.userid = :userid";
-        $contextlist->add_from_sql($sql, [
-            'modname'  => 'exelearning',
-            'modlevel' => CONTEXT_MODULE,
-            'userid'   => $userid,
-        ]);
+        // A learner who only browsed an activity has a stored position and no attempt.
+        foreach (['exelearning_attempt', 'exelearning_resume'] as $table) {
+            $sql = "SELECT ctx.id
+                      FROM {{$table}} a
+                      JOIN {exelearning} e ON e.id = a.exelearningid
+                      JOIN {course_modules} cm ON cm.instance = e.id
+                      JOIN {modules} m ON m.id = cm.module AND m.name = :modname
+                      JOIN {context} ctx ON ctx.instanceid = cm.id AND ctx.contextlevel = :modlevel
+                     WHERE a.userid = :userid";
+            $contextlist->add_from_sql($sql, [
+                'modname'  => 'exelearning',
+                'modlevel' => CONTEXT_MODULE,
+                'userid'   => $userid,
+            ]);
+        }
 
         // The migration audit table is a system-level record of which manager ran each
         // migration; surface the system context when the user appears there (idiom: core_tag).
@@ -168,16 +182,18 @@ class provider implements
             return;
         }
 
-        $sql = "SELECT a.userid
-                  FROM {exelearning_attempt} a
-                  JOIN {exelearning} e ON e.id = a.exelearningid
-                  JOIN {course_modules} cm ON cm.instance = e.id
-                  JOIN {modules} m ON m.id = cm.module AND m.name = :modname
-                 WHERE cm.id = :cmid";
-        $userlist->add_from_sql('userid', $sql, [
-            'modname' => 'exelearning',
-            'cmid'    => $context->instanceid,
-        ]);
+        foreach (['exelearning_attempt', 'exelearning_resume'] as $table) {
+            $sql = "SELECT a.userid
+                      FROM {{$table}} a
+                      JOIN {exelearning} e ON e.id = a.exelearningid
+                      JOIN {course_modules} cm ON cm.instance = e.id
+                      JOIN {modules} m ON m.id = cm.module AND m.name = :modname
+                     WHERE cm.id = :cmid";
+            $userlist->add_from_sql('userid', $sql, [
+                'modname' => 'exelearning',
+                'cmid'    => $context->instanceid,
+            ]);
+        }
     }
 
     /**
@@ -212,7 +228,8 @@ class provider implements
                 ['exelearningid' => $cm->instance, 'userid' => $user->id],
                 'attempt ASC, itemnumber ASC'
             );
-            if (!$attempts) {
+            $resume = $DB->get_record('exelearning_resume', ['exelearningid' => $cm->instance, 'userid' => $user->id]);
+            if (!$attempts && !$resume) {
                 continue;
             }
 
@@ -231,8 +248,18 @@ class provider implements
                 ];
             }
 
+            $export = $data ? ['attempts' => $data] : [];
+            if ($resume) {
+                $export['resume'] = [
+                    'location'     => $resume->location,
+                    'attempt'      => $resume->attempt,
+                    'suspenddata'  => $resume->suspenddata,
+                    'itemscores'   => $resume->itemscores,
+                    'timemodified' => \core_privacy\local\request\transform::datetime($resume->timemodified),
+                ];
+            }
             $contextdata = helper::get_context_data($context, $user);
-            $contextdata = (object) array_merge((array) $contextdata, ['attempts' => $data]);
+            $contextdata = (object) array_merge((array) $contextdata, $export);
             writer::with_context($context)->export_data([], $contextdata);
         }
     }
@@ -298,6 +325,7 @@ class provider implements
             [$cm->instance]
         );
         $DB->delete_records('exelearning_attempt', ['exelearningid' => $cm->instance]);
+        $DB->delete_records('exelearning_resume', ['exelearningid' => $cm->instance]);
         self::clear_grades_for_users((int) $cm->instance, $userids);
     }
 
@@ -324,10 +352,9 @@ class provider implements
             if (!$cm) {
                 continue;
             }
-            $DB->delete_records(
-                'exelearning_attempt',
-                ['exelearningid' => $cm->instance, 'userid' => $user->id]
-            );
+            foreach (['exelearning_attempt', 'exelearning_resume'] as $table) {
+                $DB->delete_records($table, ['exelearningid' => $cm->instance, 'userid' => $user->id]);
+            }
             self::clear_grades_for_users((int) $cm->instance, [(int) $user->id]);
         }
     }
@@ -367,11 +394,9 @@ class provider implements
         }
         [$insql, $inparams] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
         $params = array_merge(['exelearningid' => $cm->instance], $inparams);
-        $DB->delete_records_select(
-            'exelearning_attempt',
-            "exelearningid = :exelearningid AND userid $insql",
-            $params
-        );
+        foreach (['exelearning_attempt', 'exelearning_resume'] as $table) {
+            $DB->delete_records_select($table, "exelearningid = :exelearningid AND userid $insql", $params);
+        }
         self::clear_grades_for_users((int) $cm->instance, $userids);
     }
 }

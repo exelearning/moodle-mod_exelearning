@@ -75,6 +75,16 @@ if ($showeditorbutton) {
     $PAGE->requires->js_call_amd('mod_exelearning/editor_modal', 'init', []);
 }
 
+// The "Start a new attempt" link (DEC-NNN-01): stop continuing the unfinished attempt,
+// then come back on a clean URL so a reload or the Back button cannot start another.
+if (optional_param('newattempt', false, PARAM_BOOL)) {
+    require_sesskey();
+    if (has_capability('mod/exelearning:savetrack', $context) && !isguestuser()) {
+        \mod_exelearning\local\resume::forget_attempt((int) $exelearning->id, (int) $USER->id);
+    }
+    redirect(new moodle_url('/mod/exelearning/view.php', ['id' => $cm->id]));
+}
+
 \mod_exelearning\local\package_manager::refresh_runtime($context->id, $exelearning);
 // Self-heal for programmatic uploads (e.g. the Moodle Playground `addModule`) that
 // stored the ELPX without extracting it or scanning its grade items. It only acts
@@ -179,13 +189,25 @@ if (!$mainfile) {
     if ($lmsexportwarning !== null) {
         echo $OUTPUT->notification($lmsexportwarning, \core\output\notification::NOTIFY_WARNING);
     }
+    // Pick up where the learner left off (DEC-NNN-01). Only for a learner whose work is
+    // tracked: a preview leaves no trace (DEC-0-06) and the guest account is shared.
+    $resumes = ($mode === 'grading') && has_capability('mod/exelearning:savetrack', $context) && !isguestuser();
+    // Their latest attempt, while it is unfinished: this visit continues it.
+    $openattempt = $resumes ? \mod_exelearning\local\resume::open_attempt($exelearning, (int) $USER->id) : null;
+    // The package page they last opened. A deep link from the gradebook names an iDevice
+    // instead and lands on the front page (see below).
+    $ideviceid = optional_param('idevice', '', PARAM_RAW_TRIMMED);
+    $startpage = ($resumes && $ideviceid === '')
+            ? \mod_exelearning\local\resume::location($exelearning, $context, (int) $USER->id) : null;
+    $startpage = $startpage ?? 'index.html';
+    $startdir = dirname($startpage);
     $iframeurl = moodle_url::make_pluginfile_url(
         $context->id,
         'mod_exelearning',
         'content',
         (int) $exelearning->revision,
-        '/',
-        'index.html'
+        ($startdir === '.') ? '/' : '/' . $startdir . '/',
+        basename($startpage)
     );
     // Make the in-package teacher-layer selector available via the package's own URL
     // parameter (eXeLearning core hides teacher content by default and exposes a
@@ -201,7 +223,6 @@ if (!$mainfile) {
     // here. Exported iDevices render as <article id="<odeIdeviceId>">, so a URL
     // fragment scrolls straight to the activity natively on single-page packages
     // (multi-page packages land on the front page — best effort).
-    $ideviceid = optional_param('idevice', '', PARAM_RAW_TRIMMED);
     if ($ideviceid !== '' && preg_match('/^[A-Za-z0-9_-]+$/', $ideviceid)) {
         $iframeurl->set_anchor($ideviceid);
     }
@@ -339,28 +360,61 @@ if (!$mainfile) {
             );
         }
     }
+    // Tell the learner this visit continues their attempt: the package shows its
+    // activities unanswered again (an iDevice cannot redraw earlier answers), so nothing
+    // on screen says the earlier results still count. A new attempt stays one click away
+    // while they have attempts left.
+    if ($openattempt) {
+        $notice = get_string('resumeattempt', 'mod_exelearning', $openattempt->attempt);
+        $maxattempt = (int) ($exelearning->maxattempt ?? 0);
+        $used = \mod_exelearning\local\attempts::count_user_attempts($exelearning->id, $USER->id);
+        if ($maxattempt === 0 || $used < $maxattempt) {
+            $notice .= ' ' . html_writer::link(
+                new moodle_url('/mod/exelearning/view.php', ['id' => $cm->id, 'newattempt' => 1, 'sesskey' => sesskey()]),
+                get_string('resumeattempt_new', 'mod_exelearning')
+            );
+        }
+        echo html_writer::div($notice, 'alert alert-info mb-3');
+    }
     // SCORM 1.2 shim: injects window.API into the parent window of the iframe.
     // pipwerks SCORM (used by eXeLearning v4 iDevices) calls `findAPI()`,
     // walking `window.parent` looking for an `API` object with `LMSInitialize`.
     // If not found, the iDevice shows "This page is not part of a SCORM package".
     // Minimal viable implementation: buffers CMI pairs and sends them to
     // track.php on LMSCommit/LMSFinish.
-    // One page-load token groups all of this view's commits into a single attempt
-    // (DEC-0-07).
-    $sessiontoken = random_string(20);
+    // One token groups all the commits of an attempt (DEC-0-07): a new one per page
+    // load, or the stored one when this visit continues an unfinished attempt, so its
+    // commits land on that attempt and are not charged as another one (DEC-NNN-01).
+    $sessiontoken = $openattempt ? $openattempt->sessiontoken : random_string(20);
+    $resumeconfig = [];
+    if ($resumes) {
+        $resumeconfig = [
+            'contentbase' => moodle_url::make_pluginfile_url(
+                $context->id,
+                'mod_exelearning',
+                'content',
+                (int) $exelearning->revision,
+                '/',
+                ''
+            )->out(false),
+            'location' => $startpage,
+        ] + ($openattempt ? ['cmi' => $openattempt->cmi, 'itemscores' => $openattempt->itemscores] : []);
+    }
 
     // The tracker logic is a single source of truth in js/scorm_tracker.js, also
     // unit-tested with Vitest (tests/js/scorm_tracker.test.js). It is injected inline
     // (not as an AMD module) so window.API is defined synchronously before the package
     // iframe's pipwerks findAPI() runs — an async AMD load would race the SCO and break
-    // grading. The config (cmid, track URL, per-page attempt token, sesskey) is built by
-    // tracking_endpoint, which keeps the session key out of the URL (SEC-04), and passed
-    // as JSON to the createScormApi() factory instead of string-substituted placeholders.
+    // grading. The config (cmid, track URL, attempt token, sesskey, what the visit resumes)
+    // is built by tracking_endpoint, which keeps the session key out of the URL (SEC-04),
+    // and passed as JSON to the createScormApi() factory instead of string-substituted
+    // placeholders.
     $scormcfg = json_encode(
         \mod_exelearning\local\tracking_endpoint::scorm_config(
             (int) $cm->id,
             $mode,
-            $sessiontoken
+            $sessiontoken,
+            $resumeconfig
         ),
         JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
     );

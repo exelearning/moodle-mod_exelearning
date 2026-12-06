@@ -180,6 +180,90 @@ final class provider_test extends provider_testcase {
         $this->assertContains('exelearning_attempt', $names);
         $this->assertContains('exelearning', $names);
         $this->assertContains('exelearning_migration', $names);
+        $this->assertContains('exelearning_resume', $names);
+    }
+
+    /**
+     * Seeds where a user left off: the page they were on and the progress of an attempt.
+     *
+     * @param int $userid
+     * @return void
+     */
+    protected function seed_resume(int $userid): void {
+        global $DB;
+        $DB->insert_record('exelearning_resume', (object) [
+            'exelearningid' => $this->instance->id,
+            'userid'        => $userid,
+            'location'      => 'index.html',
+            'attempt'       => 1,
+            'suspenddata'   => 'exe12/1|ide-a;7;1;1;80;50;0;100',
+            'itemscores'    => '{"ide-a":{"scorepct":80,"weighted":50,"title":""}}',
+            'timemodified'  => time(),
+        ]);
+    }
+
+    /**
+     * A user who only browsed the activity (a stored position, no attempt) still has
+     * personal data in the module context.
+     */
+    public function test_resume_only_user_is_found(): void {
+        $reader = $this->getDataGenerator()->create_user();
+        $this->seed_resume((int) $reader->id);
+
+        $this->assertEquals(
+            [$this->context->id],
+            provider::get_contexts_for_userid((int) $reader->id)->get_contextids()
+        );
+        $userlist = new userlist($this->context, $this->component);
+        provider::get_users_in_context($userlist);
+        $this->assertContains((int) $reader->id, array_map('intval', $userlist->get_userids()));
+    }
+
+    /**
+     * The export carries where the user left off, with or without attempts.
+     */
+    public function test_resume_data_is_exported(): void {
+        $reader = $this->getDataGenerator()->create_user();
+        $this->seed_resume((int) $reader->id);
+        $this->seed_resume((int) $this->student1->id);
+
+        $this->export_context_data_for_user((int) $reader->id, $this->context, $this->component);
+        $data = writer::with_context($this->context)->get_data([]);
+        $this->assertSame('index.html', $data->resume['location']);
+        $this->assertSame('exe12/1|ide-a;7;1;1;80;50;0;100', $data->resume['suspenddata']);
+        $this->assertSame('{"ide-a":{"scorepct":80,"weighted":50,"title":""}}', $data->resume['itemscores']);
+        $this->assertObjectNotHasProperty('attempts', $data);
+
+        writer::reset();
+        $this->export_context_data_for_user((int) $this->student1->id, $this->context, $this->component);
+        $data = writer::with_context($this->context)->get_data([]);
+        $this->assertCount(2, $data->attempts);
+        $this->assertSame('index.html', $data->resume['location']);
+    }
+
+    /**
+     * Every erasure path removes where the user left off along with their attempts.
+     */
+    public function test_resume_data_is_deleted_with_the_rest(): void {
+        global $DB;
+        $reader = $this->getDataGenerator()->create_user();
+        $stays = ['exelearningid' => $this->instance->id, 'userid' => $this->student2->id];
+        foreach ([$reader, $this->student1, $this->student2] as $user) {
+            $this->seed_resume((int) $user->id);
+        }
+
+        provider::delete_data_for_user(new approved_contextlist($reader, $this->component, [$this->context->id]));
+        $this->assertFalse($DB->record_exists('exelearning_resume', ['userid' => $reader->id]));
+        $this->assertTrue($DB->record_exists('exelearning_resume', $stays));
+
+        provider::delete_data_for_users(
+            new approved_userlist($this->context, $this->component, [$this->student1->id])
+        );
+        $this->assertFalse($DB->record_exists('exelearning_resume', ['userid' => $this->student1->id]));
+        $this->assertTrue($DB->record_exists('exelearning_resume', $stays));
+
+        provider::delete_data_for_all_users_in_context($this->context);
+        $this->assertFalse($DB->record_exists('exelearning_resume', ['exelearningid' => $this->instance->id]));
     }
 
     /**

@@ -94,6 +94,84 @@ class behat_mod_exelearning extends behat_base {
     }
 
     /**
+     * Returns the records a step needs to act on an activity as one of its learners.
+     *
+     * @param string $idnumber Activity idnumber.
+     * @param string $username Learner username.
+     * @return array{0: \stdClass, 1: \stdClass, 2: \stdClass, 3: \stdClass} [instance, course, cm, user].
+     */
+    private function activity_and_user(string $idnumber, string $username): array {
+        global $DB;
+
+        $moduleid = (int) $DB->get_field('modules', 'id', ['name' => 'exelearning'], MUST_EXIST);
+        $cm = $DB->get_record('course_modules', ['module' => $moduleid, 'idnumber' => $idnumber], '*', MUST_EXIST);
+        return [
+            $DB->get_record('exelearning', ['id' => $cm->instance], '*', MUST_EXIST),
+            $DB->get_record('course', ['id' => $cm->course], '*', MUST_EXIST),
+            $cm,
+            $DB->get_record('user', ['username' => $username], '*', MUST_EXIST),
+        ];
+    }
+
+    /**
+     * Records the package page a learner left an activity on, as the viewer does when
+     * they move through the package (DEC-NNN-01).
+     *
+     * @Given /^"([^"]*)" left the eXeLearning activity "([^"]*)" on the package page "([^"]*)"$/
+     * @param string $username Learner username.
+     * @param string $idnumber Activity idnumber.
+     * @param string $page Package-relative path, e.g. "html/page-2.html".
+     */
+    public function user_left_the_exelearning_activity_on_the_package_page(
+        string $username,
+        string $idnumber,
+        string $page
+    ): void {
+        [$exe, , $cm, $user] = $this->activity_and_user($idnumber, $username);
+        if (!\mod_exelearning\local\resume::save_location($exe, \context_module::instance($cm->id), (int) $user->id, $page)) {
+            throw new \coding_exception('The package has no page ' . $page);
+        }
+    }
+
+    /**
+     * Commits visits through the same ingestion the viewer uses, so each one leaves an
+     * attempt and what is needed to continue it (DEC-NNN-01).
+     *
+     * Required columns: activity, user, sessiontoken, status, objectid, score. Each row
+     * is one visit in which the learner answered that iDevice.
+     *
+     * @Given /^the following eXeLearning visits exist:$/
+     * @param TableNode $table Visits keyed by activity idnumber and username.
+     */
+    public function the_following_exelearning_visits_exist(TableNode $table): void {
+        global $CFG;
+
+        require_once($CFG->dirroot . '/mod/exelearning/lib.php');
+
+        foreach ($table->getHash() as $row) {
+            foreach (['activity', 'user', 'sessiontoken', 'status', 'objectid', 'score'] as $column) {
+                if (!array_key_exists($column, $row) || $row[$column] === '') {
+                    throw new \coding_exception('Missing required eXeLearning visit column: ' . $column);
+                }
+            }
+            [$exe, $course, $cm, $user] = $this->activity_and_user($row['activity'], $row['user']);
+            $score = (float) $row['score'];
+            \mod_exelearning\local\track::ingest($exe, $course, $cm, (int) $user->id, [
+                'session'  => (string) $row['sessiontoken'],
+                'answered' => [(string) $row['objectid']],
+                'cmi'      => [
+                    'cmi.core.score.raw'     => (string) $score,
+                    'cmi.core.score.max'     => '100',
+                    'cmi.core.lesson_status' => (string) $row['status'],
+                    // Flags 7: evaluable, completion required, completed. Weight 100, range 0..100.
+                    'cmi.suspend_data'       => 'exe12/1|' . rawurlencode((string) $row['objectid'])
+                        . ";7;1;1;{$score};100;0;100",
+                ],
+            ], false);
+        }
+    }
+
+    /**
      * Waits until the package iframe has loaded and exposes gradable iDevice nodes.
      *
      * @Given /^I wait until the eXeLearning package iframe has loaded$/

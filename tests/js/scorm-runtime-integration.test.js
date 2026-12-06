@@ -31,8 +31,12 @@ import { loadTracker } from './trace-replay.helper.js';
 const wrapperSource = fs.readFileSync(path.resolve('assets/scorm/SCORM_API_wrapper.js'), 'utf8');
 const runtimeSource = fs.readFileSync(path.resolve('assets/scorm/SCOFunctions.js'), 'utf8');
 
-/** One persistent Moodle host, with a fresh runtime for each iframe navigation. */
-function hostSession() {
+/**
+ * One persistent Moodle host, with a fresh runtime for each iframe navigation.
+ *
+ * @param {Object} [resume] Extra tracker config, as view.php supplies it for a resumed visit.
+ */
+function hostSession(resume = {}) {
     const posts = [];
     const { createScormApi } = loadTracker(path.resolve('js/scorm_tracker.js'));
     const { api } = createScormApi({
@@ -52,6 +56,7 @@ function hostSession() {
             setRequestHeader() {},
             send(body) { posts.push(JSON.parse(body)); },
         }),
+        ...resume,
     });
     const finish = vi.spyOn(api, 'LMSFinish');
     return {
@@ -213,5 +218,35 @@ describe('vendored SCORM runtime → plugin tracker', () => {
         expect(host.posts.at(-1).cmi['cmi.core.score.raw']).toBe('50');
         expect(host.posts.at(-1).cmi['cmi.core.lesson_status']).toBe('passed');
         expect(Object.values(host.posts.at(-1).itemscores).map(item => item.scorepct)).toEqual(scores);
+    });
+
+    it('continues an unfinished attempt on a later visit to the viewer', () => {
+        // First visit: the learner answers one of two activities, then closes the viewer.
+        const firstVisit = hostSession();
+        const before = firstVisit.page();
+        register(before, 'a', 50);
+        register(before, 'b', 50);
+        before.exeScorm12.session.open({ ownsLifecycle: false });
+        report(before, 'a', 100, true);
+        const left = firstVisit.posts.at(-1).cmi;
+
+        // Later visit: a new viewer page, a new tracker, the state the server kept.
+        const laterVisit = hostSession({
+            cmi: {
+                'cmi.suspend_data': left['cmi.suspend_data'],
+                'cmi.core.lesson_status': left['cmi.core.lesson_status'],
+            },
+            itemscores: firstVisit.posts.at(-1).itemscores,
+        });
+        const after = laterVisit.page();
+        register(after, 'a', 50);
+        register(after, 'b', 50);
+        after.exeScorm12.session.open({ ownsLifecycle: false });
+        report(after, 'b', 50, true);
+
+        const last = laterVisit.posts.at(-1);
+        expect(last.itemscores.a.scorepct).toBe(100);
+        expect(last.itemscores.b.scorepct).toBe(50);
+        expect(last.cmi['cmi.core.score.raw']).toBe('75');
     });
 });

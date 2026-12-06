@@ -69,6 +69,13 @@ if (!isset($payload['cmi']) || !is_array($payload['cmi'])) {
     throw new \moodle_exception('invalidparameter', 'error');
 }
 
+// The learner moved to another page of the package: remember it for their next visit
+// (DEC-NNN-01). A preview leaves no trace, like the rest of the tracking (DEC-0-06), and
+// the guest account is shared.
+if (!$ispreview && !isguestuser() && isset($payload['location']) && is_string($payload['location'])) {
+    \mod_exelearning\local\resume::save_location($exelearning, $context, (int) $USER->id, $payload['location']);
+}
+
 // All scoring logic (normalisation, objectid routing, server-side overall
 // recompute, attempt cap and completion) lives in the shared, unit-tested
 // ingest() so the web and web-service paths cannot diverge.

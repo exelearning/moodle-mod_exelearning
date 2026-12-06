@@ -323,6 +323,10 @@ class track {
                 );
             }
 
+            // Keep what a later visit needs to continue this attempt (DEC-NNN-01). Inside
+            // the lock, so it always describes the commit just recorded.
+            resume::save_state((int) $exe->id, $userid, $attempt, is_string($suspend) ? $suspend : '', $itemscores);
+
             // Recalculate completion (completionpassgrade, SCORM style).
             $completion = new \completion_info($course);
             if ($completion->is_enabled($cm)) {
@@ -366,7 +370,7 @@ class track {
     }
 
     /** @var string[] Overall statuses that count as a terminal (finished) attempt. */
-    private const TERMINAL_STATUSES = ['passed', 'failed', 'completed'];
+    public const TERMINAL_STATUSES = ['passed', 'failed', 'completed'];
 
     /**
      * Triggers the once-per-attempt lifecycle events for a persisted tracking commit:

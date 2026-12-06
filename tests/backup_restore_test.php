@@ -157,6 +157,59 @@ final class backup_restore_test extends advanced_testcase {
     }
 
     /**
+     * A backup with user data carries where each learner left off (DEC-NNN-01): after the
+     * restore the learner reopens the same package page and continues the same attempt.
+     * Without user data nothing of it is restored.
+     */
+    public function test_backup_restore_keeps_where_learners_left_off(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $course = $this->getDataGenerator()->create_course();
+        $instance = $this->getDataGenerator()->get_plugin_generator('mod_exelearning')->create_instance([
+            'course' => $course->id,
+            'packagefilepath' => 'research/fixtures/elpx/multipage-gradable.elpx',
+        ]);
+        $instance = $DB->get_record('exelearning', ['id' => $instance->id], '*', MUST_EXIST);
+        $cm = get_coursemodule_from_instance('exelearning', $instance->id, $course->id, false, MUST_EXIST);
+        $student = $this->getDataGenerator()->create_user();
+        $this->getDataGenerator()->enrol_user($student->id, $course->id, 'student');
+
+        $suspend = 'exe12/1|idevice-tf-0001;7;1;1;80;50;0;100';
+        \mod_exelearning\local\track::ingest($instance, $course, $cm, (int) $student->id, [
+            'session' => 'visit1',
+            'cmi' => [
+                'cmi.core.score.raw' => '80',
+                'cmi.core.score.max' => '100',
+                'cmi.core.lesson_status' => 'incomplete',
+                'cmi.suspend_data' => $suspend,
+            ],
+        ], false);
+        \mod_exelearning\local\resume::save_location(
+            $instance,
+            \context_module::instance($cm->id),
+            (int) $student->id,
+            'html/page-2.html'
+        );
+
+        $newcourseid = $this->backup_and_restore($course);
+
+        $restored = $DB->get_record('exelearning', ['course' => $newcourseid], '*', MUST_EXIST);
+        $restoredcm = get_coursemodule_from_instance('exelearning', $restored->id, $newcourseid, false, MUST_EXIST);
+        $this->assertSame('html/page-2.html', \mod_exelearning\local\resume::location(
+            $restored,
+            \context_module::instance($restoredcm->id),
+            (int) $student->id
+        ));
+        $open = \mod_exelearning\local\resume::open_attempt($restored, (int) $student->id);
+        $this->assertNotNull($open);
+        $this->assertSame('visit1', $open->sessiontoken);
+        $this->assertSame($suspend, $open->cmi['cmi.suspend_data']);
+        $this->assertEquals(80, $open->itemscores['idevice-tf-0001']['scorepct']);
+    }
+
+    /**
      * A completion-only attempt (gradable=0, DEC-124-03) must stay completion-only
      * across a backup/restore.
      *
