@@ -37,6 +37,11 @@ use mod_exelearning\local\attempts;
  * suffix, so teachers can tell the two activities apart.
  */
 final class activity_builder {
+    /** @var int[] The attempt grading methods a SCORM source can have (its `whatgrade`). */
+    private const SOURCE_GRADE_METHODS = [
+        attempts::GRADE_HIGHEST, attempts::GRADE_AVERAGE, attempts::GRADE_FIRST, attempts::GRADE_LAST,
+    ];
+
     /**
      * Creates the target activity from a source row.
      *
@@ -68,7 +73,11 @@ final class activity_builder {
             'grademax'            => 100,
             'grademin'            => 0,
             'gradepass'           => 0,
-            'grademethod'         => attempts::GRADE_HIGHEST,
+            // A SCORM source brings its "Attempts grading" setting, whose four values
+            // are these same four: the migrated history is aggregated as it was
+            // (DEC-NNN-01). Any other source starts with the default.
+            'grademethod'         => in_array((int) ($source->whatgrade ?? -1), self::SOURCE_GRADE_METHODS, true)
+                    ? (int) $source->whatgrade : attempts::GRADE_HIGHEST,
             'gradedisplaytype'    => 0,
             // The idnumber is never copied: the source keeps it in the same course.
             'cmidnumber'          => '',

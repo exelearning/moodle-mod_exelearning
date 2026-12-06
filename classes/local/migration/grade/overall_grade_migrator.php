@@ -27,8 +27,9 @@ namespace mod_exelearning\local\migration\grade;
 /**
  * Republishes each user's source final grade through the target's overall grade item.
  *
- * No exelearning_attempt rows are created — the gradebook grade is sufficient and
- * authoritative for migrated data. Component-agnostic: the source is addressed by
+ * No exelearning_attempt rows are created here: the gradebook grade is authoritative
+ * for migrated data, and {@see attempt_history_migrator} brings a learner's attempts
+ * only when they give that same grade. Component-agnostic: the source is addressed by
  * frankenstyle, so the sibling plugin need not be installed.
  */
 final class overall_grade_migrator {

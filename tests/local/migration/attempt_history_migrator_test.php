@@ -1,0 +1,465 @@
+<?php
+// This file is part of Moodle - http://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+
+namespace mod_exelearning\local\migration;
+
+use advanced_testcase;
+use mod_exelearning\local\attempts;
+use mod_exelearning\local\migration\grade\attempt_history_migrator;
+use mod_exelearning\local\migration\grade\overall_grade_migrator;
+use mod_exelearning\local\migration\target\activity_builder;
+use mod_exelearning\tests\helper_trait;
+
+defined('MOODLE_INTERNAL') || die();
+
+global $CFG;
+require_once($CFG->dirroot . '/mod/exelearning/lib.php');
+require_once($CFG->libdir . '/gradelib.php');
+
+/**
+ * Tests for the attempt history migrator (DEC-NNN-01).
+ *
+ * mod_exescorm is not installed in CI. As in the grade migrator's tests, an assign
+ * activity stands in for the source, which the migrator addresses by frankenstyle: it
+ * gets a tracking table shaped like mod_exescorm's (same columns as its install.xml),
+ * the final grades mod_exescorm would have published and the settings that travel in
+ * the source row. The gradebook is compared before and after, and again after a
+ * recalculation from the migrated history.
+ *
+ * @package    mod_exelearning
+ * @category   test
+ * @copyright  2026 ATE (Área de Tecnología Educativa)
+ * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ * @covers     \mod_exelearning\local\migration\grade\attempt_history_migrator
+ */
+final class attempt_history_migrator_test extends advanced_testcase {
+    use helper_trait;
+
+    /** mod_exescorm's "Grading method" values (EXESCORM_GRADE* in its locallib.php). */
+    private const GRADESCOES = 0;
+    /** Highest score among the SCOs of the attempt, its default. */
+    private const GRADEHIGHEST = 1;
+
+    /** @var \stdClass The course the source activity is in. */
+    private \stdClass $course;
+
+    /** @var int Instance id of the stand-in source activity. */
+    private int $sourceid;
+
+    /**
+     * Creates the stand-in source's tracking table.
+     */
+    protected function setUp(): void {
+        global $DB;
+        parent::setUp();
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $table = new \xmldb_table('assign_scoes_track');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('assignid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('scoid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('attempt', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '1');
+        $table->add_field('element', XMLDB_TYPE_CHAR, '255', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('value', XMLDB_TYPE_TEXT, null, null, XMLDB_NOTNULL, null, null);
+        $table->add_field('timemodified', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $DB->get_manager()->create_temp_table($table);
+    }
+
+    /**
+     * Drops the tracking table.
+     */
+    protected function tearDown(): void {
+        global $DB;
+        $DB->get_manager()->drop_table(new \xmldb_table('assign_scoes_track'));
+        parent::tearDown();
+    }
+
+    /**
+     * Creates the course and the source activity.
+     *
+     * @param float $grademax The source's maximum grade.
+     * @return \stdClass A student enrolled in the course.
+     */
+    private function create_source(float $grademax = 100.0): \stdClass {
+        $this->course = $this->getDataGenerator()->create_course();
+        $this->sourceid = (int) $this->getDataGenerator()->create_module(
+            'assign',
+            ['course' => $this->course->id, 'grade' => $grademax]
+        )->id;
+        return $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+    }
+
+    /**
+     * Records one SCORM attempt as mod_exescorm stores it: one row per CMI element.
+     *
+     * @param int $userid The learner.
+     * @param int $attempt Attempt number.
+     * @param string|null $score cmi.core.score.raw, or null when the attempt reported none.
+     * @param string|null $status cmi.core.lesson_status, or null when it reported none.
+     * @param int $time When the attempt was last written.
+     * @param int $scoid The SCO the elements belong to.
+     */
+    private function track(int $userid, int $attempt, ?string $score, ?string $status, int $time = 1000, int $scoid = 7): void {
+        global $DB;
+        $elements = ['x.start.time' => (string) ($time - 60), 'cmi.core.score.raw' => $score, 'cmi.core.lesson_status' => $status];
+        foreach ($elements as $element => $value) {
+            if ($value !== null) {
+                $DB->insert_record('assign_scoes_track', (object) [
+                    'userid' => $userid, 'assignid' => $this->sourceid, 'scoid' => $scoid, 'attempt' => $attempt,
+                    'element' => $element, 'value' => $value, 'timemodified' => $time,
+                ]);
+            }
+        }
+    }
+
+    /**
+     * Publishes final grades in the source's grade item, as the source module does.
+     *
+     * @param float[] $grades Final grade by user id.
+     */
+    private function source_grades(array $grades): void {
+        $rows = [];
+        foreach ($grades as $userid => $grade) {
+            $rows[$userid] = (object) ['userid' => $userid, 'rawgrade' => $grade];
+        }
+        grade_update('mod/assign', $this->course->id, 'mod', 'assign', $this->sourceid, 0, $rows);
+    }
+
+    /**
+     * Migrates the source into a new activity: final grades, then history.
+     *
+     * @param array $settings Source settings: grademethod and whatgrade.
+     * @return array{0: \stdClass, 1: int} The target instance and the attempts migrated.
+     */
+    private function migrate(array $settings = []): array {
+        global $DB;
+        $courseid = (int) $this->course->id;
+        $source = $this->make_source_row($settings + [
+            'course' => $courseid, 'instanceid' => $this->sourceid,
+            'grademethod' => self::GRADEHIGHEST, 'whatgrade' => attempts::GRADE_HIGHEST,
+        ]);
+        $target = activity_builder::create_from_source($source, EXELEARNING_GRADEMODEL_OVERALL)->instance;
+        overall_grade_migrator::migrate($courseid, 'mod_assign', $this->sourceid, $target);
+        $migrated = attempt_history_migrator::migrate($courseid, 'mod_assign', $source, $target);
+        return [$DB->get_record('exelearning', ['id' => $target->id], '*', MUST_EXIST), $migrated];
+    }
+
+    /**
+     * Reads a user's grade in the migrated activity.
+     *
+     * @param \stdClass $target The target instance.
+     * @param int $userid The learner.
+     * @return float|null
+     */
+    private function target_grade(\stdClass $target, int $userid): ?float {
+        $grade = grade_get_grades($target->course, 'mod', 'exelearning', $target->id, [$userid])->items[0]->grades[$userid]->grade;
+        return ($grade === null) ? null : (float) $grade;
+    }
+
+    /**
+     * Every SCORM attempt that reported a score becomes an attempt of the new activity,
+     * with its number, score, status and dates.
+     */
+    public function test_each_scored_attempt_becomes_an_attempt(): void {
+        global $DB;
+        $student = $this->create_source();
+        $this->track((int) $student->id, 1, '40', 'failed', 1000);
+        $this->track((int) $student->id, 2, '90', 'passed', 2000);
+        $this->source_grades([$student->id => 90.0]);
+
+        [$target, $migrated] = $this->migrate();
+
+        $this->assertSame(2, $migrated);
+        $rows = array_values($DB->get_records('exelearning_attempt', ['exelearningid' => $target->id], 'attempt'));
+        $this->assertCount(2, $rows);
+        $this->assertSame(
+            [1, 0, (int) $student->id],
+            [(int) $rows[0]->attempt, (int) $rows[0]->itemnumber, (int) $rows[0]->userid]
+        );
+        $this->assertEqualsWithDelta(40.0, (float) $rows[0]->rawscore, 0.001);
+        $this->assertEqualsWithDelta(100.0, (float) $rows[0]->maxscore, 0.001);
+        $this->assertEqualsWithDelta(0.4, (float) $rows[0]->scaledscore, 0.001);
+        $this->assertSame('failed', $rows[0]->status);
+        $this->assertSame(1, (int) $rows[0]->gradable);
+        $this->assertSame([940, 1000], [(int) $rows[0]->timecreated, (int) $rows[0]->timemodified]);
+        $this->assertSame([2, 'passed'], [(int) $rows[1]->attempt, $rows[1]->status]);
+        $this->assertEqualsWithDelta(90.0, (float) $rows[1]->rawscore, 0.001);
+        $this->assertSame(2, attempts::count_user_attempts((int) $target->id, (int) $student->id));
+    }
+
+    /**
+     * The grading methods of the source: three scored attempts and the final grade
+     * mod_exescorm publishes for each "Attempts grading" setting.
+     *
+     * @return array[]
+     */
+    public static function grading_methods(): array {
+        return [
+            'highest attempt' => [attempts::GRADE_HIGHEST, 90.0],
+            'average of attempts' => [attempts::GRADE_AVERAGE, 200 / 3],
+            'first attempt' => [attempts::GRADE_FIRST, 40.0],
+            'last attempt' => [attempts::GRADE_LAST, 70.0],
+        ];
+    }
+
+    /**
+     * The gradebook is the same before and after, and it stays the same when the new
+     * activity recalculates the grade from the migrated history: the activity takes the
+     * source's "Attempts grading" setting.
+     *
+     * @dataProvider grading_methods
+     * @param int $whatgrade The source's "Attempts grading" setting.
+     * @param float $finalgrade The grade the source published.
+     */
+    public function test_gradebook_is_the_same_before_and_after(int $whatgrade, float $finalgrade): void {
+        $student = $this->create_source();
+        foreach ([1 => '40', 2 => '90', 3 => '70'] as $attempt => $score) {
+            $this->track((int) $student->id, $attempt, $score, 'completed', 1000 * $attempt);
+        }
+        $this->source_grades([$student->id => $finalgrade]);
+
+        [$target, $migrated] = $this->migrate(['whatgrade' => $whatgrade]);
+
+        $this->assertSame(3, $migrated);
+        $this->assertSame($whatgrade, (int) $target->grademethod);
+        $this->assertEqualsWithDelta($finalgrade, $this->target_grade($target, (int) $student->id), 0.001);
+
+        exelearning_update_grades($target, 0);
+        $this->assertEqualsWithDelta($finalgrade, $this->target_grade($target, (int) $student->id), 0.001);
+    }
+
+    /**
+     * Scores are put on the new activity's scale exactly as the final grade is.
+     */
+    public function test_scores_are_rescaled_like_the_final_grade(): void {
+        global $DB;
+        // The source was graded out of 50.
+        $student = $this->create_source(50.0);
+        $this->track((int) $student->id, 1, '40', 'completed');
+        $this->source_grades([$student->id => 40.0]);
+
+        [$target] = $this->migrate();
+
+        $row = $DB->get_record('exelearning_attempt', ['exelearningid' => $target->id], '*', MUST_EXIST);
+        $this->assertEqualsWithDelta(80.0, (float) $row->rawscore, 0.001);
+        $this->assertEqualsWithDelta(0.8, (float) $row->scaledscore, 0.001);
+        exelearning_update_grades($target, 0);
+        $this->assertEqualsWithDelta(80.0, $this->target_grade($target, (int) $student->id), 0.001);
+    }
+
+    /**
+     * An attempt that never reported a score is not an attempt in the new activity,
+     * where an attempt starts when the learner answers. The others keep their number.
+     */
+    public function test_attempt_without_a_score_is_not_migrated(): void {
+        global $DB;
+        $student = $this->create_source();
+        $this->track((int) $student->id, 1, null, 'incomplete');
+        $this->track((int) $student->id, 2, '70', 'completed');
+        $this->source_grades([$student->id => 70.0]);
+
+        [$target, $migrated] = $this->migrate();
+
+        $this->assertSame(1, $migrated);
+        $this->assertSame('2', (string) $DB->get_field('exelearning_attempt', 'attempt', ['exelearningid' => $target->id]));
+    }
+
+    /**
+     * A status the new activity does not use (browsed, not attempted) becomes incomplete.
+     */
+    public function test_unknown_status_becomes_incomplete(): void {
+        global $DB;
+        $student = $this->create_source();
+        $this->track((int) $student->id, 1, '0', 'browsed');
+        $this->source_grades([$student->id => 0.0]);
+
+        [$target] = $this->migrate();
+
+        $this->assertSame('incomplete', $DB->get_field('exelearning_attempt', 'status', ['exelearningid' => $target->id]));
+    }
+
+    /**
+     * The history is migrated only when it reproduces the learner's final grade. A grade
+     * the teacher overrode in the gradebook is kept and that learner's history is left
+     * behind, so a later recalculation can never replace it; the others are unaffected.
+     */
+    public function test_history_that_does_not_reproduce_the_grade_is_left_behind(): void {
+        global $DB;
+        $overridden = $this->create_source();
+        $regular = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $this->track((int) $overridden->id, 1, '60', 'completed');
+        $this->track((int) $regular->id, 1, '75', 'completed');
+        $this->source_grades([$overridden->id => 100.0, $regular->id => 75.0]);
+
+        [$target, $migrated] = $this->migrate();
+
+        $this->assertSame(1, $migrated);
+        $of = ['exelearningid' => $target->id];
+        $this->assertSame(0, $DB->count_records('exelearning_attempt', $of + ['userid' => $overridden->id]));
+        $this->assertSame(1, $DB->count_records('exelearning_attempt', $of + ['userid' => $regular->id]));
+        $this->assertEqualsWithDelta(100.0, $this->target_grade($target, (int) $overridden->id), 0.001);
+        $this->assertEqualsWithDelta(75.0, $this->target_grade($target, (int) $regular->id), 0.001);
+    }
+
+    /**
+     * With "Learning objects" grading the source grades an attempt by whether its SCO
+     * was completed, out of a maximum of 1.
+     */
+    public function test_learning_objects_grading_counts_completion(): void {
+        global $DB;
+        $student = $this->create_source(1.0);
+        $this->track((int) $student->id, 1, null, 'incomplete', 1000);
+        $this->track((int) $student->id, 2, '35', 'completed', 2000);
+        $this->source_grades([$student->id => 1.0]);
+
+        [$target, $migrated] = $this->migrate(['grademethod' => self::GRADESCOES]);
+
+        $this->assertSame(2, $migrated);
+        $scores = $DB->get_records_menu('exelearning_attempt', ['exelearningid' => $target->id], 'attempt', 'attempt, rawscore');
+        $this->assertEqualsWithDelta(0.0, (float) $scores[1], 0.001);
+        $this->assertEqualsWithDelta(100.0, (float) $scores[2], 0.001);
+        exelearning_update_grades($target, 0);
+        $this->assertEqualsWithDelta(100.0, $this->target_grade($target, (int) $student->id), 0.001);
+    }
+
+    /**
+     * A package with several SCOs is not something eXeLearning exports: its attempts
+     * cannot be told apart from one overall score, so only the final grade is kept.
+     */
+    public function test_source_with_several_scos_keeps_only_the_final_grade(): void {
+        global $DB;
+        $student = $this->create_source();
+        $this->track((int) $student->id, 1, '80', 'completed', 1000, 7);
+        $this->track((int) $student->id, 1, '60', 'completed', 1000, 8);
+        $this->source_grades([$student->id => 80.0]);
+
+        [$target, $migrated] = $this->migrate();
+
+        $this->assertSame(0, $migrated);
+        $this->assertSame(0, $DB->count_records('exelearning_attempt', ['exelearningid' => $target->id]));
+        $this->assertEqualsWithDelta(80.0, $this->target_grade($target, (int) $student->id), 0.001);
+    }
+
+    /**
+     * What the history is for: the learner's next attempt in the new activity is numbered
+     * after the migrated ones and graded together with them. Without the history that
+     * attempt would be the only one, and its 20 would replace the 90 that was copied.
+     */
+    public function test_a_later_attempt_is_graded_together_with_the_migrated_ones(): void {
+        $student = $this->create_source();
+        $this->track((int) $student->id, 1, '40', 'failed', 1000);
+        $this->track((int) $student->id, 2, '90', 'passed', 2000);
+        $this->source_grades([$student->id => 90.0]);
+        [$target] = $this->migrate();
+
+        $number = attempts::resolve_attempt_number((int) $target->id, (int) $student->id, 'a-new-visit');
+        attempts::record_item((int) $target->id, (int) $student->id, $number, 0, 20.0, 100.0, 'failed', 'a-new-visit');
+        exelearning_update_grades($target, (int) $student->id);
+
+        $this->assertEqualsWithDelta(90.0, $this->target_grade($target, (int) $student->id), 0.001);
+        $this->assertSame(3, $number);
+    }
+
+    /**
+     * The settings recorded with the real tracks, and how many attempts of each learner
+     * the history can give back. Two learners keep their grade without their history:
+     * mod_exescorm rounds an average to a whole number (learner2: 33, not 33.33), and
+     * takes "last attempt" from the last one completed or passed (learner3's last
+     * attempt was only opened, and failed).
+     *
+     * @return array[]
+     */
+    public static function recorded_configurations(): array {
+        $everyone = ['learner1' => 2, 'learner2' => 3, 'learner3' => 2];
+        return [
+            'highest attempt' => ['highest', $everyone],
+            'average of attempts' => ['average', ['learner2' => 0] + $everyone],
+            'first attempt' => ['first', $everyone],
+            'last attempt' => ['last', ['learner3' => 0] + $everyone],
+            'learning objects' => ['objects', $everyone],
+        ];
+    }
+
+    /**
+     * Tracks that mod_exescorm stored for a real eXeLearning SCORM export, and the final
+     * grades it published for them under each grading setting: the migrated activity has
+     * those same grades, and still has them after recalculating from the history.
+     *
+     * @dataProvider recorded_configurations
+     * @param string $configuration Name of the recorded configuration.
+     * @param int[] $attempts Attempts expected to be migrated, by learner.
+     */
+    public function test_recorded_tracks_give_the_grades_mod_exescorm_published(string $configuration, array $attempts): void {
+        global $CFG, $DB;
+        $recorded = json_decode(
+            file_get_contents($CFG->dirroot . '/mod/exelearning/tests/fixtures/migration/exescorm-attempts.json'),
+            true
+        );
+        $settings = $recorded['configurations'][$configuration];
+        $learners = ['learner1' => $this->create_source($settings['grademax'])];
+        $learners['learner2'] = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $learners['learner3'] = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        foreach ($recorded['tracks'] as $track) {
+            $DB->insert_record('assign_scoes_track', (object) [
+                'userid' => $learners[$track['user']]->id, 'assignid' => $this->sourceid, 'scoid' => 2,
+                'attempt' => $track['attempt'], 'element' => $track['element'], 'value' => $track['value'],
+                'timemodified' => $track['timemodified'],
+            ]);
+        }
+        $published = [];
+        foreach ($settings['finalgrades'] as $name => $grade) {
+            $published[$learners[$name]->id] = $grade;
+        }
+        $this->source_grades($published);
+
+        [$target] = $this->migrate(['grademethod' => $settings['grademethod'], 'whatgrade' => $settings['whatgrade']]);
+
+        foreach ([false, true] as $recalculated) {
+            if ($recalculated) {
+                exelearning_update_grades($target, 0);
+            }
+            foreach ($learners as $name => $learner) {
+                $this->assertEqualsWithDelta(
+                    $settings['finalgrades'][$name] / $settings['grademax'] * 100,
+                    $this->target_grade($target, (int) $learner->id),
+                    0.001,
+                    $name . ($recalculated ? ' after recalculating' : '')
+                );
+            }
+        }
+        foreach ($learners as $name => $learner) {
+            $this->assertSame(
+                $attempts[$name],
+                attempts::count_user_attempts((int) $target->id, (int) $learner->id),
+                $name
+            );
+        }
+    }
+
+    /**
+     * A source whose plugin keeps no SCORM tracking table has no history to migrate.
+     */
+    public function test_source_without_a_tracking_table_migrates_nothing(): void {
+        $this->create_source();
+        $source = $this->make_source_row(['course' => $this->course->id, 'instanceid' => $this->sourceid]);
+        $target = activity_builder::create_from_source($source, EXELEARNING_GRADEMODEL_OVERALL)->instance;
+
+        $this->assertSame(0, attempt_history_migrator::migrate((int) $this->course->id, 'mod_page', $source, $target));
+    }
+}

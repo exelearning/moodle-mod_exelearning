@@ -66,6 +66,10 @@ class mod_exelearning_mod_form extends moodleform_mod {
             ]
         );
         $mform->addHelpButton('package', 'package', 'mod_exelearning');
+        // Older projects (.elp) are not accepted. The file picker turns the extension
+        // down before this form can explain anything, so the way to convert one is said
+        // here, where the teacher is choosing the file (exelearning issue 2729).
+        $mform->addElement('static', 'packagelegacy', '', get_string('packagelegacy', 'mod_exelearning'));
         // The package is optional (issue #13 #1, DEC-13-03): leaving it empty creates
         // an empty activity that the teacher authors in place with the embedded
         // editor ("Edit with eXeLearning"), mirroring how the sibling plugins let
@@ -366,8 +370,9 @@ class mod_exelearning_mod_form extends moodleform_mod {
             $usercontext = context_user::instance($USER->id);
             $draftfiles = $fs->get_area_files($usercontext->id, 'user', 'draft', $draftid, 'id DESC', false);
             $package = reset($draftfiles);
-            if ($package && !exelearning_package_has_content_xml($package)) {
-                $errors['package'] = get_string('err_nocontentxml', 'mod_exelearning');
+            $error = $package ? \mod_exelearning\local\package_manager::upload_error($package) : null;
+            if ($error !== null) {
+                $errors['package'] = get_string($error, 'mod_exelearning');
             }
         }
 

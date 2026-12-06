@@ -49,7 +49,10 @@ creates the gradebook columns for every gradable iDevice it detects.
 - **Description** — optional introduction text.
 - **Package file (.elpx)** — upload your eXeLearning v4 package here. Only one
   `.elpx` file is accepted. The package is extracted on the server and shown
-  with its native sidebar preserved.
+  with its native sidebar preserved. Projects saved by older versions of
+  eXeLearning (`.elp`) are not accepted: open the project in the current
+  eXeLearning (desktop or online), save it as `.elpx` and upload that file. The
+  form says so under the field.
 
 **Grading**
 
@@ -291,7 +294,8 @@ confirm destructive actions before applying them).
 Sites that still use `mod_exeweb` or `mod_exescorm` get a **Migrate to
 eXeLearning** page under *Site administration > Plugins > Activity modules*. It
 copies those activities into new eXeLearning activities without touching the
-originals. See [MIGRATION.md](MIGRATION.md) for what is kept and what is not,
+originals. From `mod_exescorm` it brings each student's final grade and their
+attempts. See [MIGRATION.md](MIGRATION.md) for what is kept and what is not,
 and for moving core SCORM activities and legacy `.elp` projects by hand.
 
 ---

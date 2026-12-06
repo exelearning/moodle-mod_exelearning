@@ -32,6 +32,7 @@ use mod_exelearning\local\migration\source\exescorm_source;
 use mod_exelearning\local\migration\source\exeweb_source;
 use mod_exelearning\local\migration\source\source_interface;
 use mod_exelearning\local\migration\target\activity_builder;
+use mod_exelearning\local\migration\grade\attempt_history_migrator;
 use mod_exelearning\local\migration\grade\overall_grade_migrator;
 
 /**
@@ -173,6 +174,13 @@ final class migration_service {
                     (int) $source->course,
                     $src->get_component(),
                     (int) $source->instanceid,
+                    $target->instance
+                );
+                // After the grades: each learner's history is checked against them.
+                attempt_history_migrator::migrate(
+                    (int) $source->course,
+                    $src->get_component(),
+                    $source,
                     $target->instance
                 );
             }

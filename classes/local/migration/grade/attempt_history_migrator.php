@@ -1,0 +1,169 @@
+<?php
+// This file is part of Moodle - http://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+
+/**
+ * Migrates the attempt history of a SCORM source activity.
+ *
+ * @package    mod_exelearning
+ * @copyright  2026 ATE (Área de Tecnología Educativa)
+ * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+
+namespace mod_exelearning\local\migration\grade;
+
+use mod_exelearning\local\attempts;
+
+/**
+ * Turns the SCORM attempts of a source activity into attempts of the migrated one
+ * (DEC-NNN-01), so its attempts report does not start empty and a later recalculation
+ * has a history to recalculate from.
+ *
+ * The mapping, one overall attempt (itemnumber 0) per SCORM attempt:
+ *
+ *  - which attempts: those that reported cmi.core.score.raw (cmi.core.lesson_status
+ *    with "Learning objects" grading), which are the ones mod_scorm itself counts when
+ *    it averages attempts;
+ *  - number: the SCORM attempt number, unchanged;
+ *  - score: what the source graded the attempt with, put on the target's scale exactly
+ *    as {@see overall_grade_migrator} puts the final grade. A package eXeLearning
+ *    exports has one SCO, so that is its raw score, or with "Learning objects" grading
+ *    1 when the SCO was completed and 0 otherwise;
+ *  - status: cmi.core.lesson_status when it is one this plugin uses, else incomplete;
+ *  - dates: x.start.time and the last write of the attempt.
+ *
+ * The final grade already copied stays the reference: migrating the history never
+ * changes a grade. A learner's history is migrated only when aggregating it the way the
+ * target does gives that same grade; otherwise it is left behind and the grade is kept
+ * as copied. That happens with a grade overridden in the gradebook, with an average
+ * mod_scorm rounded to a whole number, and with a "last attempt" mod_scorm took from
+ * the last completed or passed one. The source is not touched and keeps everything.
+ *
+ * The source is addressed by frankenstyle, so the sibling plugin need not be installed.
+ */
+final class attempt_history_migrator {
+    /** @var string[] The statuses an attempt of this plugin can have. */
+    private const STATUSES = ['passed', 'failed', 'completed', 'incomplete'];
+
+    /** mod_scorm's "Learning objects" grading method: an attempt is worth its completed SCOs. */
+    private const GRADESCOES = 0;
+
+    /** Largest difference, in grade points, between two grades that are the same grade. */
+    private const TOLERANCE = 0.01;
+
+    /**
+     * Migrates the source activity's SCORM attempts to the target.
+     *
+     * @param int $courseid Course id (shared by source and target).
+     * @param string $sourcecomponent Frankenstyle of the source module (e.g. mod_exescorm).
+     * @param \stdClass $source The source row: instanceid and, when it has them, grademethod.
+     * @param \stdClass $target Target exelearning instance row, with the final grades already copied.
+     * @return int Number of attempts migrated.
+     */
+    public static function migrate(int $courseid, string $sourcecomponent, \stdClass $source, \stdClass $target): int {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+
+        $module = substr($sourcecomponent, strlen('mod_'));
+        $table = $module . '_scoes_track';
+        if (!$DB->get_manager()->table_exists($table)) {
+            return 0;
+        }
+        $sourceid = (int) $source->instanceid;
+        $ofsource = $module . 'id = ?';
+        // One SCO is what eXeLearning exports. With several, an attempt is no longer one
+        // score and the mapping above does not hold.
+        if ((int) $DB->count_records_select($table, $ofsource, [$sourceid], 'COUNT(DISTINCT scoid)') !== 1) {
+            return 0;
+        }
+        $sourceitem = \grade_item::fetch([
+            'courseid' => $courseid, 'itemtype' => 'mod', 'itemmodule' => $module,
+            'iteminstance' => $sourceid, 'itemnumber' => 0,
+        ]);
+        $sourcemax = $sourceitem ? (float) $sourceitem->grademax : 0.0;
+        $targetmax = (float) ($target->grademax ?? 100);
+        if ($sourcemax <= 0 || $targetmax <= 0) {
+            return 0;
+        }
+
+        // The elements an attempt's grade and dates are made of, by learner and attempt.
+        [$insql, $params] = $DB->get_in_or_equal(['cmi.core.score.raw', 'cmi.core.lesson_status', 'x.start.time']);
+        $tracks = $DB->get_recordset_select(
+            $table,
+            "$ofsource AND element $insql",
+            array_merge([$sourceid], $params),
+            'userid, attempt',
+            'id, userid, attempt, element, value, timemodified'
+        );
+        $history = [];
+        foreach ($tracks as $track) {
+            $history[(int) $track->userid][(int) $track->attempt][$track->element] = (string) $track->value;
+            $modified = &$history[(int) $track->userid][(int) $track->attempt]['modified'];
+            $modified = max((int) $modified, (int) $track->timemodified);
+            unset($modified);
+        }
+        $tracks->close();
+        if ($history === []) {
+            return 0;
+        }
+
+        $byscoes = (int) ($source->grademethod ?? -1) === self::GRADESCOES;
+        $copied = grade_get_grades($courseid, 'mod', 'exelearning', $target->id, array_keys($history))->items[0]->grades ?? [];
+        $rows = [];
+        foreach ($history as $userid => $userattempts) {
+            $userrows = [];
+            foreach ($userattempts as $number => $elements) {
+                $score = $elements['cmi.core.score.raw'] ?? '';
+                $status = $elements['cmi.core.lesson_status'] ?? '';
+                if ($byscoes ? $status === '' : !is_numeric($score)) {
+                    continue;
+                }
+                $grade = $byscoes ? (float) in_array($status, ['completed', 'passed'], true) : (float) $score;
+                $raw = max(0.0, min($targetmax, $grade / $sourcemax * $targetmax));
+                $start = $elements['x.start.time'] ?? '';
+                $userrows[] = (object) [
+                    'exelearningid' => $target->id,
+                    'userid'        => $userid,
+                    'attempt'       => $number,
+                    'itemnumber'    => 0,
+                    'rawscore'      => $raw,
+                    'maxscore'      => $targetmax,
+                    'scaledscore'   => $raw / $targetmax,
+                    'status'        => in_array($status, self::STATUSES, true) ? $status : 'incomplete',
+                    'gradable'      => 1,
+                    // No token: nothing can write to a migrated attempt or continue it.
+                    'sessiontoken'  => null,
+                    'timecreated'   => ctype_digit($start) ? (int) $start : $elements['modified'],
+                    'timemodified'  => $elements['modified'],
+                ];
+            }
+            if ($userrows === []) {
+                continue;
+            }
+            // Keep the history only when it gives the grade that was copied.
+            $fromhistory = $targetmax * attempts::aggregate_values(
+                array_column($userrows, 'scaledscore'),
+                (int) ($target->grademethod ?? attempts::GRADE_HIGHEST)
+            );
+            $reference = $copied[$userid]->grade ?? null;
+            if ($reference === null || abs($fromhistory - (float) $reference) > self::TOLERANCE) {
+                continue;
+            }
+            array_push($rows, ...$userrows);
+        }
+        $DB->insert_records('exelearning_attempt', $rows);
+        return count($rows);
+    }
+}
