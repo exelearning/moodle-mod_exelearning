@@ -145,9 +145,10 @@ final class attempt_history_migrator_test extends advanced_testcase {
      * Migrates the source into a new activity: final grades, then history.
      *
      * @param array $settings Source settings: grademethod and whatgrade.
+     * @param callable|null $before Called with the target once it has its grades and before its history.
      * @return array{0: \stdClass, 1: int} The target instance and the attempts migrated.
      */
-    private function migrate(array $settings = []): array {
+    private function migrate(array $settings = [], ?callable $before = null): array {
         global $DB;
         $courseid = (int) $this->course->id;
         $source = $this->make_source_row($settings + [
@@ -156,6 +157,9 @@ final class attempt_history_migrator_test extends advanced_testcase {
         ]);
         $target = activity_builder::create_from_source($source, EXELEARNING_GRADEMODEL_OVERALL)->instance;
         overall_grade_migrator::migrate($courseid, 'mod_assign', $this->sourceid, $target);
+        if ($before !== null) {
+            $before($target);
+        }
         $migrated = attempt_history_migrator::migrate($courseid, 'mod_assign', $source, $target);
         return [$DB->get_record('exelearning', ['id' => $target->id], '*', MUST_EXIST), $migrated];
     }
@@ -315,6 +319,35 @@ final class attempt_history_migrator_test extends advanced_testcase {
         $this->assertSame(1, $DB->count_records('exelearning_attempt', $of + ['userid' => $regular->id]));
         $this->assertEqualsWithDelta(100.0, $this->target_grade($target, (int) $overridden->id), 0.001);
         $this->assertEqualsWithDelta(75.0, $this->target_grade($target, (int) $regular->id), 0.001);
+    }
+
+    /**
+     * The new activity can be opened while it is being migrated. A learner who answered
+     * in it by then already has an attempt there: it is left as it is and their SCORM
+     * attempts stay behind, while the other learners get their history.
+     */
+    public function test_learner_who_already_answered_in_the_new_activity_is_left_alone(): void {
+        global $DB;
+        $early = $this->create_source();
+        $regular = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $this->track((int) $early->id, 1, '50', 'passed');
+        $this->track((int) $regular->id, 1, '70', 'passed');
+        $this->source_grades([$early->id => 50.0, $regular->id => 70.0]);
+
+        [$target, $migrated] = $this->migrate([], function (\stdClass $target) use ($early): void {
+            global $DB;
+            $DB->insert_record('exelearning_attempt', (object) [
+                'exelearningid' => $target->id, 'userid' => $early->id, 'attempt' => 1, 'itemnumber' => 0,
+                'rawscore' => 50, 'maxscore' => 100, 'scaledscore' => 0.5, 'status' => 'incomplete', 'gradable' => 1,
+                'sessiontoken' => 'live', 'timecreated' => 5000, 'timemodified' => 5000,
+            ]);
+        });
+
+        $this->assertSame(1, $migrated);
+        $of = ['exelearningid' => $target->id];
+        $own = $DB->get_records('exelearning_attempt', $of + ['userid' => $early->id]);
+        $this->assertSame(['live'], array_column($own, 'sessiontoken'));
+        $this->assertSame(1, $DB->count_records('exelearning_attempt', $of + ['userid' => $regular->id]));
     }
 
     /**

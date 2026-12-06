@@ -106,20 +106,32 @@ their only one and its score would replace the grade that was copied.
 | `cmi.core.score.raw` of the attempt | Overall score of the attempt, put on the 0–100 scale the same way as the final grade |
 | With the grading method *Learning objects*: whether the attempt was completed or passed | 100 if it was, 0 if not |
 | `cmi.core.lesson_status` | Status. `passed`, `failed`, `completed` and `incomplete` are kept; any other value becomes `incomplete` |
-| Start of the attempt and its last write | Dates of the attempt |
+| Start of the attempt and the last time its score or status was written | Dates of the attempt |
 | **Attempts grading** setting | **Attempts grading** of the new activity |
 
 Rules and limits:
 
 - **Migrating the history never changes a grade.** The final grade that was copied is
   the reference. A learner's attempts are migrated only when grading them with the new
-  activity's method gives that grade; if not, the learner keeps the grade and gets no
+  activity's method gives that grade (to within a hundredth of a point, which is what
+  rounding can move); if not, the learner keeps the grade and gets no
   history. The known cases are:
   - the grade was overridden in the gradebook;
   - *Average of attempts* when the average is not a whole number, because
     `mod_exescorm` rounds it (33, where the attempts average 33.33);
   - *Last attempt* when the learner's last attempt was not completed or passed, because
     `mod_exescorm` grades the last one that was.
+- **A learner left without history keeps the copied grade only until their next
+  attempt.** That attempt is then their only one, so its score replaces the grade, as
+  it did for every learner before the history was migrated. To see who they are,
+  compare the gradebook with the new activity's **Attempts report**: they have a grade
+  and no attempt.
+- ***Last attempt* means the most recent attempt in the new activity, finished or
+  not.** `mod_exescorm` kept the grade of the last completed or passed attempt until
+  another one was completed. In the new activity the grade follows a new attempt from
+  its first answer, so it can go down while that attempt is in progress.
+- A learner who answers in the new activity while it is being migrated keeps the
+  attempts they made there, and their SCORM attempts are not added.
 - An attempt that reported no score is not migrated. `mod_exescorm` does not count it
   either when it averages.
 - Only SCORM 1.2 tracking of packages with **one SCO**, which is what eXeLearning

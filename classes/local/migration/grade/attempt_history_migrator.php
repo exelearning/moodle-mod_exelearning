@@ -42,14 +42,16 @@ use mod_exelearning\local\attempts;
  *    exports has one SCO, so that is its raw score, or with "Learning objects" grading
  *    1 when the SCO was completed and 0 otherwise;
  *  - status: cmi.core.lesson_status when it is one this plugin uses, else incomplete;
- *  - dates: x.start.time and the last write of the attempt.
+ *  - dates: x.start.time and the last write of the attempt's score or status.
  *
  * The final grade already copied stays the reference: migrating the history never
  * changes a grade. A learner's history is migrated only when aggregating it the way the
  * target does gives that same grade; otherwise it is left behind and the grade is kept
  * as copied. That happens with a grade overridden in the gradebook, with an average
  * mod_scorm rounded to a whole number, and with a "last attempt" mod_scorm took from
- * the last completed or passed one. The source is not touched and keeps everything.
+ * the last completed or passed one. A learner who already has attempts in the target
+ * (they answered in it while it was being migrated) is left as they are. The source is
+ * not touched and keeps everything.
  *
  * The source is addressed by frankenstyle, so the sibling plugin need not be installed.
  */
@@ -121,8 +123,20 @@ final class attempt_history_migrator {
 
         $byscoes = (int) ($source->grademethod ?? -1) === self::GRADESCOES;
         $copied = grade_get_grades($courseid, 'mod', 'exelearning', $target->id, array_keys($history))->items[0]->grades ?? [];
+        // The target can be opened while it is being migrated. A learner who has answered
+        // in it by now keeps the attempts they made there: their SCORM attempts would take
+        // the same numbers. Read just before the insert, to leave the narrowest window.
+        $present = array_flip($DB->get_fieldset_select(
+            'exelearning_attempt',
+            'DISTINCT userid',
+            'exelearningid = ?',
+            [$target->id]
+        ));
         $rows = [];
         foreach ($history as $userid => $userattempts) {
+            if (isset($present[$userid])) {
+                continue;
+            }
             $userrows = [];
             foreach ($userattempts as $number => $elements) {
                 $score = $elements['cmi.core.score.raw'] ?? '';

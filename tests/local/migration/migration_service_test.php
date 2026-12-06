@@ -508,7 +508,11 @@ final class migration_service_test extends advanced_testcase {
         $table->add_field('element', XMLDB_TYPE_CHAR, '255', null, XMLDB_NOTNULL, null, null);
         $table->add_field('value', XMLDB_TYPE_TEXT, null, null, XMLDB_NOTNULL, null, null);
         $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
-        $dbman->create_temp_table($table);
+        // A development site may have mod_exescorm installed: its own table is used then.
+        $standin = !$dbman->table_exists($table);
+        if ($standin) {
+            $dbman->create_temp_table($table);
+        }
         try {
             foreach ([1 => ['40', 'failed'], 2 => ['90', 'passed']] as $attempt => [$score, $status]) {
                 foreach (['cmi.core.score.raw' => $score, 'cmi.core.lesson_status' => $status] as $element => $value) {
@@ -522,7 +526,9 @@ final class migration_service_test extends advanced_testcase {
             [$source] = $handler->list_sources();
             $result = migration_service::migrate_one($handler, $source);
         } finally {
-            $dbman->drop_table($table);
+            if ($standin) {
+                $dbman->drop_table($table);
+            }
         }
 
         $this->assertSame(migration_result::STATUS_MIGRATED, $result->status, (string) $result->message);

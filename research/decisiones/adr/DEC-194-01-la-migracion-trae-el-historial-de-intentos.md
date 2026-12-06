@@ -69,6 +69,8 @@ Reglas:
   cualquier otro caso se copia sólo la nota final, como hasta ahora.
 - Los intentos migrados no llevan token de sesión: nada puede escribir en ellos ni
   continuarlos ([[DEC-193-01]]). El siguiente intento del alumno se numera a continuación.
+- La actividad nueva se puede abrir mientras se migra. Un alumno que ya tiene intentos
+  en ella se deja como está: sus intentos SCORM ocuparían los mismos números.
 - La actividad de origen no se toca.
 
 ## Alternativas descartadas
@@ -97,7 +99,13 @@ Reglas:
 - Los intentos migrados cuentan para `maxattempt` si se fija un límite después.
 - Quedan sin historial, con la nota intacta: las notas modificadas a mano en el libro de
   calificaciones, las medias con decimales y los «último intento» cuyo último intento no
-  se completó.
+  se completó. Para esos alumnos la nota copiada dura hasta su siguiente intento, que al
+  ser el único la sustituye, como le pasaba a todos antes de este cambio.
+- «Último intento» en la actividad nueva es el más reciente, esté terminado o no;
+  mod_exescorm conservaba la nota del último completado. La nota de un alumno puede
+  bajar mientras tiene un intento a medias.
+- La fecha de un intento migrado es la última vez que se escribió su puntuación o su
+  estado, no su último guardado de cualquier otro dato.
 - Las actividades ya migradas con una versión anterior no se revisan: la herramienta las
   salta como «ya migradas».
 - El mismo código serviría para cualquier módulo con una tabla `<módulo>_scoes_track`,
