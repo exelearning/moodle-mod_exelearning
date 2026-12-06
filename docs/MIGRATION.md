@@ -66,7 +66,7 @@ the site logs.
 | Skipped (no eXeLearning content.xml source to import) | No v4 source could be found: legacy `.elp`, source-less SCORM/web export, missing or corrupt package. | Migrate manually (section 4) or keep the original. |
 | Skipped (multiple embedded .elpx files) | The SCORM zip embeds more than one `.elpx`; the tool will not guess. | Extract the right `.elpx` and create the activity manually. |
 | Skipped (externally hosted or synchronized package) | `mod_exescorm` types *external*, *AICC URL* or *localsync* (kept in sync with a URL). | Download the package and create the activity manually. |
-| Error | Creation, extraction or grade copy failed; the partial activity was removed. | Read the message, fix the cause and run again. |
+| Error | Creation, extraction or the copy of grades and attempts failed; the partial activity was removed. | Read the message, fix the cause and run again. |
 
 ### What is kept and what is not
 
