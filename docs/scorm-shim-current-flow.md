@@ -30,12 +30,24 @@ The iframe keeps the permissions documented in [TRACKING](TRACKING.md).
 4. Nothing is sent until the learner interacts with an iDevice and a score is then
    written on that page, so the load-time 0 seeds never create an attempt. From then
    on `LMSCommit` sends the buffered state immediately; a 500 ms autocommit also
-   persists critical changes. The host flushes on `beforeunload`. A write the
-   endpoint did not record keeps the buffer dirty for the next send. That is a
-   failed HTTP status, and also a 200 that is not the endpoint's own answer:
-   Moodle reports a failed AJAX script (an expired session, a rejected key, a
-   database error) with HTTP 200 and the error in the body, so the tracker
-   reads the body and takes a commit as recorded only when it carries `ok`.
+   persists critical changes. A write the endpoint did not record keeps the
+   buffer dirty for the next send, sets the last error to 101 and is sent again
+   by itself up to three times, five seconds apart. That is a failed HTTP
+   status, and also a 200 that is not the endpoint's own answer: Moodle reports
+   a failed AJAX script (an expired session, a rejected key, a database error)
+   with HTTP 200 and the error in the body, so the tracker reads the body and
+   takes a commit as recorded only when it carries `ok` and names no error.
+   The last error goes back to 0 with a recorded commit and with each
+   `LMSInitialize`, because the package's wrapper gives up on a page whose last
+   error is not 0 right after initialising.
+   Every commit carries the whole buffered state, so a commit still travelling
+   is aborted when the next one leaves: arriving last, it would put older
+   scores back.
+   When the Moodle page is left (`pagehide`) the host sends what is still
+   buffered with `fetch()` and `keepalive`, a request the browser finishes
+   after the page is gone. Chromium refuses a synchronous request there
+   ("Synchronous XHR in page dismissal"), which is what the host used before;
+   it is kept only for a browser without `keepalive`.
 5. `track.php` validates login, activity permissions and the sesskey in the JSON
    body, then calls `track::ingest()`. `save_track` uses the same ingestion service.
 6. The service acknowledges preview and ungraded activity requests without writes

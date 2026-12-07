@@ -51,6 +51,7 @@ function hostSession() {
             responseText: '{"ok":true}',
             open() {},
             setRequestHeader() {},
+            abort() {},
             send(body) { posts.push(JSON.parse(body)); },
         }),
     });

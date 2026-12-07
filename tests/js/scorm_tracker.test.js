@@ -44,6 +44,7 @@ function makeXhr(status, { fireLoad = true, body = '{"ok":true}' } = {}) {
         onerror: null,
         open(method, url, async) { calls.push({ method, url, async }); },
         setRequestHeader() {},
+        abort() { xhr.aborted = true; },
         send(payload) {
             xhr.lastPayload = payload;
             // The synchronous path inspects xhr.status right after send(); the async
@@ -511,7 +512,7 @@ describe('createScormApi state machine', () => {
         expect(b.api.LMSCommit()).toBe('false');
     });
 
-    it('flushes synchronously on beforeunload and destroy() cancels a pending autocommit', () => {
+    it('flushes synchronously when the page is left where no request can outlive it, and destroy() cancels a pending autocommit', () => {
         const xhr = makeXhr(200);
         let timer = null;
         const { api, destroy } = createScormApi({
@@ -519,6 +520,7 @@ describe('createScormApi state machine', () => {
             trackurl: 'https://example.test/track.php',
             session: 'tok',
             bindUnload: true,
+            keepalive: null,
             awaitInteraction: false,
             getScoringDocument: () => document,
             xhrFactory: () => xhr,
@@ -530,8 +532,137 @@ describe('createScormApi state machine', () => {
         destroy();                                      // cancels the pending timer
         expect(timer).toBeNull();
         // Closing the tab must still flush the buffered (dirty) score synchronously.
-        window.dispatchEvent(new window.Event('beforeunload'));
+        window.dispatchEvent(new window.Event('pagehide'));
         expect(xhr.calls.some((c) => c.async === false)).toBe(true);
+    });
+
+    // Chromium refuses a synchronous request while the page is being left (checked in
+    // Chrome 158: "Synchronous XHR in page dismissal"), so the score still buffered
+    // goes in a request the browser finishes after the page is gone.
+    it('sends what is buffered in a request that outlives the page when the page is left', () => {
+        const xhr = makeXhr(200);
+        const kept = [];
+        const { api } = createScormApi(baseConfig({
+            bindUnload: true,
+            xhrFactory: () => xhr,
+            sesskey: 'k1',
+            keepalive: (url, body) => { kept.push({ url, body: JSON.parse(body) }); },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '50');   // the autocommit has not fired yet
+        window.dispatchEvent(new window.Event('pagehide'));
+        expect(kept).toHaveLength(1);
+        expect(kept[0].url).toBe('https://example.test/track.php');
+        expect(kept[0].body).toMatchObject({ id: 42, session: 'tok', sesskey: 'k1', cmi: { 'cmi.core.score.raw': '50' } });
+        expect(xhr.calls).toHaveLength(0);              // no synchronous request
+    });
+
+    it('sends nothing when the page is left with everything recorded', () => {
+        const xhr = makeXhr(200);
+        const kept = [];
+        const { api } = createScormApi(baseConfig({
+            bindUnload: true, xhrFactory: () => xhr, keepalive: (url, body) => { kept.push(body); },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '50');
+        scheduled();                                    // recorded
+        window.dispatchEvent(new window.Event('pagehide'));
+        expect(kept).toHaveLength(0);
+    });
+
+    // A network error must not outlast the page it happened on: the wrapper asks for
+    // the last error right after LMSInitialize and gives up on any other than 0, so
+    // every later page of the package would save nothing.
+    it('starts each page without the error of an earlier commit', () => {
+        const xhr = makeXhr(200, { fireLoad: false });
+        const { api } = createScormApi(baseConfig({ xhrFactory: () => xhr }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        scheduled();
+        xhr.onerror();                                  // the connection dropped
+        expect(api.LMSGetLastError()).toBe('101');
+        expect(api.LMSInitialize()).toBe('true');       // the next page of the package
+        expect(api.LMSGetLastError()).toBe('0');
+    });
+
+    it('reports a commit that was not recorded as an error, and clears it when one is', () => {
+        let body = '{"error":"Your session has timed out.","errorcode":"sessionexpired"}';
+        const { api } = createScormApi(baseConfig({ xhrFactory: () => makeXhr(200, { body }) }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        expect(api.LMSCommit()).toBe('false');
+        expect(api.LMSGetLastError()).toBe('101');
+        body = '{"ok":true}';
+        expect(api.LMSCommit()).toBe('true');
+        expect(api.LMSGetLastError()).toBe('0');
+    });
+
+    // The cap on attempts is answered with 409, which already says it. Should that
+    // status not reach the browser, the body still does.
+    it('does not take a commit the endpoint refused as saved', () => {
+        const xhr = makeXhr(200, { body: '{"ok":false,"error":"maxattemptsreached","attempts":1,"maxattempt":1}' });
+        const { api } = createScormApi(baseConfig({ xhrFactory: () => xhr }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        expect(api.LMSCommit()).toBe('false');
+    });
+
+    // After the last answer on a page nothing else writes, so nothing else would send
+    // a commit the server did not record.
+    it('sends a commit the server did not record again by itself, three times at most', () => {
+        const failing = makeXhr(500);
+        const delays = [];
+        const { api } = createScormApi(baseConfig({
+            xhrFactory: () => failing,
+            setTimeout: (fn, ms) => { scheduled = fn; delays.push(ms); return 1; },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        for (let i = 0; i < 6 && scheduled; i++) {
+            const fire = scheduled;
+            scheduled = null;
+            fire();
+        }
+        expect(failing.calls).toHaveLength(4);          // the commit and three more tries
+        expect(delays).toEqual([500, 5000, 5000, 5000]);
+    });
+
+    it('stops sending a commit again once it is recorded', () => {
+        let status = 500;
+        const xhrs = [];
+        const { api } = createScormApi(baseConfig({
+            xhrFactory: () => { const x = makeXhr(status); xhrs.push(x); return x; },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        let fire = scheduled; scheduled = null; fire();  // not recorded: another try is due
+        expect(typeof scheduled).toBe('function');
+        status = 200;
+        fire = scheduled; scheduled = null; fire();      // recorded
+        expect(scheduled).toBeNull();
+        expect(xhrs).toHaveLength(2);
+    });
+
+    // Two answers can leave the CMI values the same (a wrong answer writes the 0 its
+    // iDevice was seeded with), yet the second adds an answered iDevice.
+    it('keeps what was written while a commit travelled, also when the values did not change', () => {
+        const slow = makeXhr(200, { fireLoad: false });
+        const { api } = createScormApi(baseConfig({ xhrFactory: () => slow }));
+        api.LMSSetValue('cmi.core.score.raw', '0');
+        scheduled();                                    // travelling
+        api.LMSSetValue('cmi.core.score.raw', '0');     // written again meanwhile
+        slow.onload();                                  // the first one is recorded
+        const before = slow.calls.length;
+        expect(api.LMSCommit()).toBe('true');
+        expect(slow.calls.length).toBe(before + 1);     // still sent
+    });
+
+    // Every commit carries everything buffered. One still travelling when the next
+    // leaves is dropped: arriving last, it would put its older score back.
+    it('drops the commit still travelling when a newer one is sent', () => {
+        const xhrs = [];
+        const { api } = createScormApi(baseConfig({
+            xhrFactory: () => { const x = makeXhr(200, { fireLoad: xhrs.length > 0 }); xhrs.push(x); return x; },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '50');
+        scheduled();                                    // travelling, no answer yet
+        api.LMSSetValue('cmi.core.score.raw', '100');
+        expect(api.LMSCommit()).toBe('true');
+        expect(xhrs[0].aborted).toBe(true);
+        expect(JSON.parse(xhrs[1].lastPayload).cmi['cmi.core.score.raw']).toBe('100');
     });
 
     it('captures per-iDevice scores by objectid into the committed payload', () => {

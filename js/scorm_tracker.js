@@ -48,6 +48,10 @@
         'cmi.score.raw', 'cmi.completion_status', 'cmi.success_status'];
     /** Elements that take focus away from the package page into a nested document. */
     var EMBED_TAGS = ['IFRAME', 'OBJECT', 'EMBED'];
+    // How many times a commit the server did not record is sent again by itself, and
+    // how long after the failure each time (ms).
+    var RETRIES = 3;
+    var RETRY_DELAY = 5000;
 
     /**
      * Coerce a payload field to a finite number.
@@ -402,7 +406,11 @@
      *     #exelearningobject) for objectid resolution.
      *   - xhrFactory(): returns an XMLHttpRequest-like object (default: real XHR).
      *   - setTimeout / clearTimeout: timer functions (default: globals).
-     *   - bindUnload: wire a beforeunload synchronous flush (default: true in a browser).
+     *   - bindUnload: send what is still buffered when the page is left (default: true
+     *     in a browser).
+     *   - keepalive(url, body): sends a request the browser finishes after the page is
+     *     gone (default: fetch() with keepalive, where the browser has it; null to do
+     *     without).
      *   - awaitInteraction: hold every commit until the learner has interacted with an
      *     iDevice (default: true; see noteInteraction()).
      *
@@ -426,8 +434,21 @@
         };
         var bindUnload = config.bindUnload !== false;
         var awaitInteraction = config.awaitInteraction !== false;
+        // A body over 64 KiB is refused by the browser; a commit is a few KiB.
+        var keepalive = config.keepalive !== undefined ? config.keepalive
+            : (typeof fetch === 'function' && typeof Request !== 'undefined' && 'keepalive' in Request.prototype
+                ? function (url, body) {
+                    fetch(url, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true,
+                    }).catch(function () {});
+                } : null);
 
         var errCode = '0', cmi = {}, dirty = false, autoTimer = null;
+        // Counts the writes, to tell whether anything was written while a commit travelled.
+        var writes = 0;
+        // The asynchronous commit still travelling, and how many times one the server
+        // did not record is still to be sent again by itself.
+        var inflight = null, retries = RETRIES;
         // Everything banked so far from cmi.suspend_data, keyed by objectid (both
         // payload formats converge on it; see captureItemScores).
         var prevSuspend = {};
@@ -520,55 +541,108 @@
         // session, rejected key, database error) with HTTP 200 and the error in the
         // body, as it would a login page. The endpoint's own answer always has "ok",
         // also when it is false (the attempt is recorded, the gradebook refused the
-        // grade), so that is what tells them apart.
+        // grade), so that is what tells them apart. An answer that names an error (the
+        // cap on attempts) recorded nothing, whatever its status.
         function recorded(xhr) {
             if (xhr.status < 200 || xhr.status >= 300) { return false; }
             try {
                 var answer = JSON.parse(xhr.responseText);
-                return !!answer && typeof answer.ok === 'boolean';
+                return !!answer && typeof answer.ok === 'boolean' && !answer.error;
             } catch (e) { return false; }
+        }
+
+        // Without interaction gating there is no attribution to report: omitting
+        // answered keeps the server recording every scored iDevice.
+        function payload() {
+            return buildPayload(cmid, session, cmi, itemScores, sesskey,
+                awaitInteraction ? answeredIds() : undefined);
+        }
+
+        // Every commit carries everything buffered, so the one still travelling is
+        // dropped when another leaves: arriving last, it would put its older scores back.
+        function supersede() {
+            if (inflight) { inflight.abort(); inflight = null; }
+        }
+
+        // What a commit came to. LMSGetLastError answers it, and what is buffered is
+        // taken as saved only if nothing was written since the commit left (sent is the
+        // number of writes it carried): two answers can leave the values the same and
+        // still differ in what was answered.
+        function settle(ok, sent) {
+            errCode = ok ? '0' : '101';
+            if (ok) {
+                retries = RETRIES;
+                if (writes === sent) { dirty = false; }
+            }
+            return ok;
         }
 
         function send(sync) {
             // Before the attempt starts there is nothing to persist: report success and
             // keep the values buffered for the first real commit.
             if (!dirty || !started) { return true; }
-            var snapshot = JSON.stringify(cmi);
-            // Without interaction gating there is no attribution to report: omitting
-            // answered keeps the server recording every scored iDevice.
-            var payload = buildPayload(cmid, session, cmi, itemScores, sesskey,
-                awaitInteraction ? answeredIds() : undefined);
+            var sent = writes;
+            var body = payload();
+            supersede();
             try {
                 var xhr = xhrFactory();
-                // Synchronous in LMSFinish (student closes the tab); async otherwise.
+                // Synchronous when the package asks for a commit; async otherwise.
                 xhr.open('POST', trackurl, sync !== true);
                 xhr.setRequestHeader('Content-Type', 'application/json');
                 if (sync === true) {
-                    xhr.send(payload);
+                    xhr.send(body);
                     // Synchronous: the status is known now. Keep dirty on failure so
                     // the buffered score is retried instead of being silently lost.
-                    if (recorded(xhr)) { dirty = false; return true; }
-                    return false;
+                    return settle(recorded(xhr), sent);
                 }
                 // Async: clear dirty ONLY after the server confirms it recorded the commit,
-                // and only if no newer value was buffered meanwhile. On failure dirty
-                // stays set so the next autocommit / beforeunload re-sends it (a failed
-                // autocommit must never silently drop a grade write to the gradebook).
+                // and only if nothing was written meanwhile. On failure dirty stays set
+                // and the commit is sent again (a failed autocommit must never silently
+                // drop a grade write to the gradebook).
                 xhr.onload = function () {
-                    if (recorded(xhr) && JSON.stringify(cmi) === snapshot) {
-                        dirty = false;
-                    }
+                    inflight = null;
+                    if (!settle(recorded(xhr), sent)) { retry(); }
                 };
-                xhr.onerror = function () { errCode = '101'; };
-                xhr.send(payload);
+                xhr.onerror = function () {
+                    inflight = null;
+                    settle(false, sent);
+                    retry();
+                };
+                inflight = xhr;
+                xhr.send(body);
                 return true;
-            } catch (e) { errCode = '101'; return false; }
+            } catch (e) { inflight = null; errCode = '101'; return false; }
         }
 
         // Autocommit: after 500 ms with no new SetValue, persist.
-        function schedule() {
+        function schedule(delay) {
             if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
-            if (setTimeoutFn) { autoTimer = setTimeoutFn(function () { send(false); }, 500); }
+            if (setTimeoutFn) {
+                autoTimer = setTimeoutFn(function () { autoTimer = null; send(false); }, delay || 500);
+            }
+        }
+
+        // A commit the server did not record is sent again by itself a few times, unless
+        // a newer one is already due: after the last answer on a page nothing else
+        // writes, so nothing else would send it.
+        function retry() {
+            if (retries > 0 && !autoTimer) {
+                retries--;
+                schedule(RETRY_DELAY);
+            }
+        }
+
+        // The page is being left. A synchronous request is refused there (Chromium) and
+        // an ordinary one dies with the page, so what is still buffered goes in a request
+        // the browser finishes by itself. Nobody is left to read its answer: should the
+        // page live on (it was only put aside), the next commit sends it all again.
+        function flush() {
+            if (keepalive) {
+                if (dirty && started) { supersede(); keepalive(trackurl, payload()); }
+                return;
+            }
+            if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
+            send(true);
         }
 
         // On each suspend_data write, capture the just-scored iDevice by objectid while
@@ -587,14 +661,16 @@
         }
 
         var api = {
-            LMSInitialize:   function () { watchDocument(getScoringDocument()); return 'true'; },
+            // Each page of the package starts here, and the wrapper gives up on a page
+            // whose last error is not 0: the error of an earlier commit ends with it.
+            LMSInitialize:   function () { errCode = '0'; watchDocument(getScoringDocument()); return 'true'; },
             LMSFinish:       function () { send(true); return 'true'; },
             LMSCommit:       function () { return send(true) ? 'true' : 'false'; },
             LMSGetValue:     function (k) { return cmi[k] || ''; },
             LMSSetValue:     function (k, v) {
                 var doc = getScoringDocument();
                 watchDocument(doc);
-                cmi[k] = String(v); dirty = true;
+                cmi[k] = String(v); dirty = true; writes++;
                 if (interactedDoc && interactedDoc === doc && SCORE_KEYS.indexOf(k) !== -1) {
                     started = true;
                     // The write answers the iDevice the learner last interacted with,
@@ -624,12 +700,10 @@
             if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
         }
 
-        // Persist when the tab is closed (synchronous).
+        // Persist when the page is left. pagehide, not beforeunload: it is the one every
+        // browser fires, phones included.
         if (bindUnload && typeof window !== 'undefined' && window.addEventListener) {
-            window.addEventListener('beforeunload', function () {
-                if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
-                send(true);
-            });
+            window.addEventListener('pagehide', flush);
         }
 
         return { api: api, destroy: destroy, noteInteraction: noteInteraction };

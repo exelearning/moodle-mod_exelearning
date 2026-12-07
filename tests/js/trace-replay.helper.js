@@ -125,6 +125,7 @@ export function replayScormTrace(trace, options) {
             onerror: null,
             open(method, url, async) { xhr._req = { method, url, async }; },
             setRequestHeader() {},
+            abort() {},
             send(payload) {
                 posts.push(Object.assign({}, xhr._req, { body: JSON.parse(payload) }));
                 if (typeof xhr.onload === 'function') { xhr.onload(); }

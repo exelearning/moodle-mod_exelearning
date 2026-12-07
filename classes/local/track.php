@@ -94,9 +94,15 @@ class track {
         $cmi = (isset($payload['cmi']) && is_array($payload['cmi'])) ? $payload['cmi'] : [];
         // Page-load session token (DEC-0-07): groups auto-commits into one attempt. The
         // viewer's is 20 characters; a caller of the web service chooses its own, and one
-        // that does not fit exelearning_attempt.sessiontoken would fail the insert.
-        $sessiontoken = isset($payload['session'])
-                ? substr(clean_param((string) $payload['session'], PARAM_ALPHANUMEXT), 0, self::SESSION_TOKEN_LENGTH) : '';
+        // that does not fit exelearning_attempt.sessiontoken would fail the insert. It is
+        // stored as its SHA-1, which fits: cut short, the tokens that start alike would
+        // be one session. Anything that is not text (track.php passes on whatever the
+        // JSON body holds) is no token.
+        $session = $payload['session'] ?? '';
+        $sessiontoken = is_scalar($session) ? clean_param((string) $session, PARAM_ALPHANUMEXT) : '';
+        if (strlen($sessiontoken) > self::SESSION_TOKEN_LENGTH) {
+            $sessiontoken = sha1($sessiontoken);
+        }
         $rawscore = $cmi['cmi.core.score.raw'] ?? $cmi['cmi.score.raw'] ?? null;
         $maxscore = $cmi['cmi.core.score.max'] ?? $cmi['cmi.score.max'] ?? null;
         $status   = $cmi['cmi.core.lesson_status'] ?? $cmi['cmi.completion_status'] ?? null;
