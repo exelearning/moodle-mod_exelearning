@@ -63,10 +63,15 @@ Reglas:
 
 - **La nota copiada manda y no cambia nunca.** El historial de un alumno se migra sólo
   si, calculado con el método de la actividad nueva, da la nota que se copió (con una
-  tolerancia de 0,01). Si no, ese alumno conserva la nota y se queda sin historial.
+  tolerancia de 0,01). Si no, sus intentos SCORM se quedan en el origen.
+- **Una nota copiada siempre tiene un intento detrás.** Al alumno cuyo historial no se
+  migra se le crea un único intento de partida: el número 1, con la nota copiada, con
+  la fecha en que se copió y sin token. Nada dice cómo terminó, así que su estado es
+  `incomplete` y no completa la actividad por sí solo. Vale igual para una nota puesta
+  en el libro de calificaciones a quien no hizo ningún intento.
 - No se migran los intentos sin puntuación; mod_exescorm tampoco los cuenta en la media.
 - Sólo paquetes con un SCO (lo que exporta eXeLearning) y elementos SCORM 1.2. En
-  cualquier otro caso se copia sólo la nota final, como hasta ahora.
+  cualquier otro caso cada alumno conserva su nota final como único intento.
 - Los intentos migrados no llevan token de sesión: nada puede escribir en ellos ni
   continuarlos ([[DEC-193-01]]). El siguiente intento del alumno se numera a continuación.
 - La actividad nueva se puede abrir mientras se migra. Un alumno que ya tiene intentos
@@ -75,6 +80,12 @@ Reglas:
 
 ## Alternativas descartadas
 
+- **Dejar sin intentos al alumno cuyo historial no se migra.** Fue la primera versión.
+  Su nota copiada duraba hasta su siguiente intento, que al ser el único la sustituía
+  con cualquier método de calificación: el problema que este cambio quería resolver
+  seguía en pie para ellos.
+- **Dar a ese intento el estado `completed`.** Con la regla de finalización por estado
+  completaría la actividad a alumnos de los que no se sabe si la terminaron.
 - **Aceptar el historial con una tolerancia de redondeo.** mod_exescorm redondea la media
   a un entero (33 donde los intentos dan 33,33) y toma como «último intento» el último
   completado o aprobado. Con tolerancia, esos alumnos tendrían historial, pero su nota
@@ -97,10 +108,15 @@ Reglas:
   vez de quedar siempre en «nota más alta».
 - Los intentos posteriores del alumno se califican junto con los migrados.
 - Los intentos migrados cuentan para `maxattempt` si se fija un límite después.
-- Quedan sin historial, con la nota intacta: las notas modificadas a mano en el libro de
-  calificaciones, las medias con decimales y los «último intento» cuyo último intento no
-  se completó. Para esos alumnos la nota copiada dura hasta su siguiente intento, que al
-  ser el único la sustituye, como le pasaba a todos antes de este cambio.
+- Quedan sin historial, con la nota intacta y guardada como único intento: las notas
+  modificadas o puestas a mano en el libro de calificaciones, las medias con decimales,
+  los «último intento» cuyo último intento no se completó y los paquetes con varios SCO.
+  Su siguiente intento se califica junto con ese. Con «nota más alta» la nota copiada
+  se mantiene salvo que la superen y con «primer intento» se mantiene siempre; con
+  «media» cuenta como un intento aunque venga de varios; con «último intento» el
+  intento nuevo la sustituye, que es lo que significa ese método.
+- Ese intento cuenta como uno para `maxattempt`, haya hecho el alumno varios intentos en
+  el origen o ninguno.
 - «Último intento» en la actividad nueva es el más reciente, esté terminado o no;
   mod_exescorm conservaba la nota del último completado. La nota de un alumno puede
   bajar mientras tiene un intento a medias.
@@ -120,7 +136,8 @@ Reglas:
   calificación, están en `tests/fixtures/migration/exescorm-attempts.json`. La migración
   real dio las mismas notas en las cinco, antes y después de recalcular.
 - `tests/local/migration/attempt_history_migrator_test.php`: el mapeo, cada método de
-  calificación, el cambio de escala, los casos que se dejan sin historial, la
-  reproducción de los datos reales y un intento posterior calificado junto a los migrados.
+  calificación, el cambio de escala, los casos en que la nota queda como único intento
+  (y qué deja de ella un intento posterior con cada método), la reproducción de los
+  datos reales y un intento posterior calificado junto a los migrados.
 - `tests/local/migration/migration_service_test.php`: la migración completa de una
   actividad de mod_exescorm trae la nota, el método y los intentos.

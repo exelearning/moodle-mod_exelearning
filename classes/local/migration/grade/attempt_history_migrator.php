@@ -46,12 +46,17 @@ use mod_exelearning\local\attempts;
  *
  * The final grade already copied stays the reference: migrating the history never
  * changes a grade. A learner's history is migrated only when aggregating it the way the
- * target does gives that same grade; otherwise it is left behind and the grade is kept
- * as copied. That happens with a grade overridden in the gradebook, with an average
- * mod_scorm rounded to a whole number, and with a "last attempt" mod_scorm took from
- * the last completed or passed one. A learner who already has attempts in the target
- * (they answered in it while it was being migrated) is left as they are. The source is
- * not touched and keeps everything.
+ * target does gives that same grade. Otherwise their SCORM attempts are left behind and
+ * the grade itself becomes the one attempt they start with: number 1, worth the copied
+ * grade and dated when it was copied. Their next attempt is then graded together with
+ * it, instead of replacing it. Nothing says how that attempt ended, so it is recorded as
+ * incomplete, which never completes the activity. That happens with a grade overridden
+ * or given in the gradebook, with an average mod_scorm rounded to a whole number, with a
+ * "last attempt" mod_scorm took from the last completed or passed one, and with a source
+ * whose attempts cannot be read as one score each.
+ *
+ * A learner who already has attempts in the target (they answered in it while it was
+ * being migrated) is left as they are. The source is not touched and keeps everything.
  *
  * The source is addressed by frankenstyle, so the sibling plugin need not be installed.
  */
@@ -72,32 +77,112 @@ final class attempt_history_migrator {
      * @param string $sourcecomponent Frankenstyle of the source module (e.g. mod_exescorm).
      * @param \stdClass $source The source row: instanceid and, when it has them, grademethod.
      * @param \stdClass $target Target exelearning instance row, with the final grades already copied.
-     * @return int Number of attempts migrated.
+     * @return int Number of SCORM attempts migrated. The attempts that only keep a grade are not counted.
      */
     public static function migrate(int $courseid, string $sourcecomponent, \stdClass $source, \stdClass $target): int {
         global $CFG, $DB;
         require_once($CFG->libdir . '/gradelib.php');
 
+        $targetmax = (float) ($target->grademax ?? 100);
+        $copied = self::copied_grades($courseid, $target);
+        if ($copied === [] || $targetmax <= 0) {
+            return 0;
+        }
+        $history = self::history($courseid, $sourcecomponent, $source, $target, $targetmax);
+        // The target can be opened while it is being migrated. A learner who has answered
+        // in it by now keeps the attempts they made there: their SCORM attempts would take
+        // the same numbers. Read just before the insert, to leave the narrowest window.
+        $present = array_flip($DB->get_fieldset_select(
+            'exelearning_attempt',
+            'DISTINCT userid',
+            'exelearningid = ?',
+            [$target->id]
+        ));
+        $rows = [];
+        $migrated = 0;
+        foreach ($copied as $userid => $grade) {
+            if (isset($present[$userid])) {
+                continue;
+            }
+            $userrows = $history[$userid] ?? [];
+            // Keep the history only when it gives the grade that was copied.
+            $fromhistory = attempts::aggregate_values(
+                array_column($userrows, 'scaledscore'),
+                (int) ($target->grademethod ?? attempts::GRADE_HIGHEST)
+            );
+            if ($fromhistory !== null && abs($targetmax * $fromhistory - (float) $grade->grade) <= self::TOLERANCE) {
+                array_push($rows, ...$userrows);
+                $migrated += count($userrows);
+                continue;
+            }
+            // Otherwise the grade is what the learner starts with, as their one attempt.
+            $date = (int) ($grade->dategraded ?: time());
+            $rows[] = self::attempt($target, $userid, 1, (float) $grade->grade, $targetmax, 'incomplete', $date, $date);
+        }
+        $DB->insert_records('exelearning_attempt', $rows);
+        return $migrated;
+    }
+
+    /**
+     * The final grades the target has by now, which are the ones copied from the source.
+     *
+     * @param int $courseid Course id.
+     * @param \stdClass $target Target exelearning instance row.
+     * @return \stdClass[] By user id, with grade and dategraded. A learner without a grade is left out.
+     */
+    private static function copied_grades(int $courseid, \stdClass $target): array {
+        global $DB;
+        $item = \grade_item::fetch([
+            'courseid' => $courseid, 'itemtype' => 'mod', 'itemmodule' => 'exelearning',
+            'iteminstance' => $target->id, 'itemnumber' => 0,
+        ]);
+        $userids = $item ? $DB->get_fieldset_select('grade_grades', 'userid', 'itemid = ?', [$item->id]) : [];
+        if ($userids === []) {
+            return [];
+        }
+        $grades = grade_get_grades($courseid, 'mod', 'exelearning', $target->id, $userids)->items[0]->grades ?? [];
+        return array_filter($grades, static fn($grade) => $grade->grade !== null);
+    }
+
+    /**
+     * Reads the source's SCORM attempts as attempts of the target.
+     *
+     * @param int $courseid Course id (shared by source and target).
+     * @param string $sourcecomponent Frankenstyle of the source module.
+     * @param \stdClass $source The source row: instanceid and, when it has them, grademethod.
+     * @param \stdClass $target Target exelearning instance row.
+     * @param float $targetmax The target's maximum grade.
+     * @return \stdClass[][] Attempt rows by user id. Empty when the source has no attempts
+     *         that can be read as one score each.
+     */
+    private static function history(
+        int $courseid,
+        string $sourcecomponent,
+        \stdClass $source,
+        \stdClass $target,
+        float $targetmax
+    ): array {
+        global $DB;
+
         $module = substr($sourcecomponent, strlen('mod_'));
         $table = $module . '_scoes_track';
         if (!$DB->get_manager()->table_exists($table)) {
-            return 0;
+            return [];
         }
         $sourceid = (int) $source->instanceid;
         $ofsource = $module . 'id = ?';
         // One SCO is what eXeLearning exports. With several, an attempt is no longer one
         // score and the mapping above does not hold.
         if ((int) $DB->count_records_select($table, $ofsource, [$sourceid], 'COUNT(DISTINCT scoid)') !== 1) {
-            return 0;
+            return [];
         }
         $sourceitem = \grade_item::fetch([
             'courseid' => $courseid, 'itemtype' => 'mod', 'itemmodule' => $module,
             'iteminstance' => $sourceid, 'itemnumber' => 0,
         ]);
         $sourcemax = $sourceitem ? (float) $sourceitem->grademax : 0.0;
-        $targetmax = (float) ($target->grademax ?? 100);
-        if ($sourcemax <= 0 || $targetmax <= 0) {
-            return 0;
+        if ($sourcemax <= 0) {
+            return [];
         }
 
         // The elements an attempt's grade and dates are made of, by learner and attempt.
@@ -117,27 +202,10 @@ final class attempt_history_migrator {
             unset($modified);
         }
         $tracks->close();
-        if ($history === []) {
-            return 0;
-        }
 
         $byscoes = (int) ($source->grademethod ?? -1) === self::GRADESCOES;
-        $copied = grade_get_grades($courseid, 'mod', 'exelearning', $target->id, array_keys($history))->items[0]->grades ?? [];
-        // The target can be opened while it is being migrated. A learner who has answered
-        // in it by now keeps the attempts they made there: their SCORM attempts would take
-        // the same numbers. Read just before the insert, to leave the narrowest window.
-        $present = array_flip($DB->get_fieldset_select(
-            'exelearning_attempt',
-            'DISTINCT userid',
-            'exelearningid = ?',
-            [$target->id]
-        ));
         $rows = [];
         foreach ($history as $userid => $userattempts) {
-            if (isset($present[$userid])) {
-                continue;
-            }
-            $userrows = [];
             foreach ($userattempts as $number => $elements) {
                 $score = $elements['cmi.core.score.raw'] ?? '';
                 $status = $elements['cmi.core.lesson_status'] ?? '';
@@ -145,39 +213,59 @@ final class attempt_history_migrator {
                     continue;
                 }
                 $grade = $byscoes ? (float) in_array($status, ['completed', 'passed'], true) : (float) $score;
-                $raw = max(0.0, min($targetmax, $grade / $sourcemax * $targetmax));
                 $start = $elements['x.start.time'] ?? '';
-                $userrows[] = (object) [
-                    'exelearningid' => $target->id,
-                    'userid'        => $userid,
-                    'attempt'       => $number,
-                    'itemnumber'    => 0,
-                    'rawscore'      => $raw,
-                    'maxscore'      => $targetmax,
-                    'scaledscore'   => $raw / $targetmax,
-                    'status'        => in_array($status, self::STATUSES, true) ? $status : 'incomplete',
-                    'gradable'      => 1,
-                    // No token: nothing can write to a migrated attempt or continue it.
-                    'sessiontoken'  => null,
-                    'timecreated'   => ctype_digit($start) ? (int) $start : $elements['modified'],
-                    'timemodified'  => $elements['modified'],
-                ];
+                $rows[$userid][] = self::attempt(
+                    $target,
+                    $userid,
+                    $number,
+                    max(0.0, min($targetmax, $grade / $sourcemax * $targetmax)),
+                    $targetmax,
+                    in_array($status, self::STATUSES, true) ? $status : 'incomplete',
+                    ctype_digit($start) ? (int) $start : $elements['modified'],
+                    $elements['modified']
+                );
             }
-            if ($userrows === []) {
-                continue;
-            }
-            // Keep the history only when it gives the grade that was copied.
-            $fromhistory = $targetmax * attempts::aggregate_values(
-                array_column($userrows, 'scaledscore'),
-                (int) ($target->grademethod ?? attempts::GRADE_HIGHEST)
-            );
-            $reference = $copied[$userid]->grade ?? null;
-            if ($reference === null || abs($fromhistory - (float) $reference) > self::TOLERANCE) {
-                continue;
-            }
-            array_push($rows, ...$userrows);
         }
-        $DB->insert_records('exelearning_attempt', $rows);
-        return count($rows);
+        return $rows;
+    }
+
+    /**
+     * Builds the overall row (itemnumber 0) of a migrated attempt.
+     *
+     * @param \stdClass $target Target exelearning instance row.
+     * @param int $userid The learner.
+     * @param int $number Attempt number.
+     * @param float $raw The attempt's grade, on the target's scale.
+     * @param float $targetmax The target's maximum grade.
+     * @param string $status One of STATUSES.
+     * @param int $created When the attempt started.
+     * @param int $modified When it was last written.
+     * @return \stdClass
+     */
+    private static function attempt(
+        \stdClass $target,
+        int $userid,
+        int $number,
+        float $raw,
+        float $targetmax,
+        string $status,
+        int $created,
+        int $modified
+    ): \stdClass {
+        return (object) [
+            'exelearningid' => $target->id,
+            'userid'        => $userid,
+            'attempt'       => $number,
+            'itemnumber'    => 0,
+            'rawscore'      => $raw,
+            'maxscore'      => $targetmax,
+            'scaledscore'   => $raw / $targetmax,
+            'status'        => $status,
+            'gradable'      => 1,
+            // No token: nothing can write to a migrated attempt or continue it.
+            'sessiontoken'  => null,
+            'timecreated'   => $created,
+            'timemodified'  => $modified,
+        ];
     }
 }

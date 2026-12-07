@@ -83,7 +83,7 @@ the site logs.
 | Grade settings | Max 100, min 0, pass 0, method *highest* | Max 100, min 0, pass 0; the method is the source's **Attempts grading** (*highest*, *average*, *first* or *last attempt*). Review grade to pass afterwards |
 | Students' grades | — (none exist) | **Final grade per user copied** to the overall item, rescaled to 0–100 when the source maximum differs |
 | Grade feedback, grade history, locks and overrides as such | — | **Not copied**; only the final value is written as a raw grade |
-| Attempts (number, score, status and dates of each one) | — | **Copied** for every learner whose attempts give the final grade that was copied; see [Attempt history](#attempt-history-mod_exescorm) |
+| Attempts (number, score, status and dates of each one) | — | **Copied** for every learner whose attempts give the final grade that was copied; the others start with one attempt worth that grade. See [Attempt history](#attempt-history-mod_exescorm) |
 | Other SCORM tracking data (`cmi.*` values, answers, time spent, per-iDevice scores) | — | **Not copied** |
 | Users' completion state | **Not copied**; Moodle recomputes it from the new activity's rules | Same (a copied passing grade may mark the activity complete) |
 | Logs, events and other plugins' data linked to the original course module | Stay with the original | Same |
@@ -97,8 +97,9 @@ plugin deletes its data.
 After copying the final grades, the tool turns each learner's SCORM attempts into
 attempts of the new activity (`attempt_history_migrator`, DEC-194-01). They appear in
 its **Attempts report**, and the learner's later attempts are numbered after them and
-graded together with them. Without the history, the learner's next attempt would be
-their only one and its score would replace the grade that was copied.
+graded together with them. Without attempts behind it, a copied grade would last only
+until the learner's next attempt: that attempt would be their only one and its score
+would replace the grade.
 
 | In `mod_exescorm` | In the new activity |
 |---|---|
@@ -114,18 +115,26 @@ Rules and limits:
 - **Migrating the history never changes a grade.** The final grade that was copied is
   the reference. A learner's attempts are migrated only when grading them with the new
   activity's method gives that grade (to within a hundredth of a point, which is what
-  rounding can move); if not, the learner keeps the grade and gets no
-  history. The known cases are:
-  - the grade was overridden in the gradebook;
+  rounding can move); if not, their SCORM attempts stay in the original and the grade
+  is kept as one attempt (next rule). The known cases are:
+  - the grade was overridden in the gradebook, or given there to a learner who made no
+    attempt;
   - *Average of attempts* when the average is not a whole number, because
     `mod_exescorm` rounds it (33, where the attempts average 33.33);
   - *Last attempt* when the learner's last attempt was not completed or passed, because
     `mod_exescorm` grades the last one that was.
-- **A learner left without history keeps the copied grade only until their next
-  attempt.** That attempt is then their only one, so its score replaces the grade, as
-  it did for every learner before the history was migrated. To see who they are,
-  compare the gradebook with the new activity's **Attempts report**: they have a grade
-  and no attempt.
+- **A learner whose history is not migrated starts with one attempt worth the copied
+  grade.** It is attempt 1 and it is dated when the grade was copied. Nothing says how
+  it ended, so its status is `incomplete` and it never completes the activity by
+  itself. The learner's next attempt is number 2 and is graded together with it:
+  - *Highest attempt*: the copied grade stays unless the learner does better;
+  - *First attempt*: the copied grade stays;
+  - *Average of attempts*: the copied grade counts as one attempt, however many it
+    came from;
+  - *Last attempt*: the new attempt replaces it, which is what that setting means.
+
+  To see who they are, open the new activity's **Attempts report**: they have an
+  attempt 1 that is `incomplete` and dated on the day of the migration.
 - ***Last attempt* means the most recent attempt in the new activity, finished or
   not.** `mod_exescorm` kept the grade of the last completed or passed attempt until
   another one was completed. In the new activity the grade follows a new attempt from
@@ -135,12 +144,13 @@ Rules and limits:
 - An attempt that reported no score is not migrated. `mod_exescorm` does not count it
   either when it averages.
 - Only SCORM 1.2 tracking of packages with **one SCO**, which is what eXeLearning
-  exports. For any other package only the final grade is copied.
+  exports. For any other package each learner's final grade is kept as one attempt.
 - A migrated attempt carries the overall score only: per-iDevice scores, answers, time
   spent and the rest of the `cmi.*` data stay in the original.
 - A migrated attempt is closed. A visit to the new activity never continues it: the
   learner's next answer starts a new attempt. Migrated attempts count if you later set
-  **Attempts allowed** in the new activity (it is created without a limit).
+  **Attempts allowed** in the new activity (it is created without a limit); the
+  attempt that keeps a grade counts as one, whatever the learner did in the original.
 - Activities migrated by an earlier version of the tool are not revisited (the tool
   skips them as *Already migrated*), so they keep only the final grade.
 
