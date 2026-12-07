@@ -71,8 +71,51 @@ final class content_domain_test extends advanced_testcase {
         $this->assertSame('same', content_domain::relation('Moodle.Example.org', 'moodle.example.org'));
         $this->assertSame('app-under-content', content_domain::relation('moodle.example.org', 'example.org'));
         $this->assertSame('content-under-app', content_domain::relation('moodle.example.org', 'c.moodle.example.org'));
-        $this->assertSame('unrelated', content_domain::relation('moodle.example.org', 'content.example.org'));
-        $this->assertSame('unrelated', content_domain::relation('moodle.example.org', 'notmoodle.example.org'));
+        // Neither is under the other, but both are under example.org.
+        $this->assertSame('sibling', content_domain::relation('moodle.example.org', 'content.example.org'));
+        $this->assertSame('sibling', content_domain::relation('moodle.example.org', 'notmoodle.example.org'));
+        $this->assertSame('sibling', content_domain::relation('a.moodle.example.org', 'c.d.example.org'));
+        $this->assertSame('unrelated', content_domain::relation('moodle.example.org', 'usercontent.example.net'));
+        $this->assertSame('unrelated', content_domain::relation('example.org', 'example.net'));
+        $this->assertSame('unrelated', content_domain::relation('localhost', 'content.test'));
+    }
+
+    /**
+     * The settings page warns about a content domain on the same site as Moodle: a
+     * subdomain of it, and also a host next to it under the same parent domain, whose
+     * cookies for that parent reach Moodle.
+     */
+    public function test_same_site_covers_subdomains_and_sibling_hosts(): void {
+        $this->resetAfterTest();
+        // The site of the tests is https://www.example.com/moodle.
+        $domains = ['c.www.example.com' => true, 'content.example.com' => true, 'exelearningusercontent.net' => false];
+        foreach ($domains as $domain => $same) {
+            set_config('contentdomain', $domain, 'exelearning');
+            $this->assertSame($same, content_domain::same_site(), $domain);
+        }
+    }
+
+    /**
+     * Two requests can find no secret at the same time. The second one uses the secret
+     * the first has stored, instead of replacing it: labels and tokens already handed
+     * out with it would stop being valid.
+     */
+    public function test_secret_stored_by_another_request_is_kept(): void {
+        global $DB;
+        $this->resetAfterTest();
+        unset_config('contentsecret', 'exelearning');
+        // This request has read the configuration, without a secret...
+        $this->assertFalse(get_config('exelearning', 'contentsecret'));
+        // ...and another request stores one meanwhile.
+        $stored = str_repeat('ef', 32);
+        $DB->insert_record('config_plugins', ['plugin' => 'exelearning', 'name' => 'contentsecret', 'value' => $stored]);
+
+        $label = content_domain::label(7);
+
+        $key = ['plugin' => 'exelearning', 'name' => 'contentsecret'];
+        $this->assertSame($stored, $DB->get_field('config_plugins', 'value', $key));
+        $expected = 'm' . substr(hash_hmac('sha256', "activity\n7\n" . content_domain::app_origin(), $stored), 0, 40);
+        $this->assertSame($expected, $label);
     }
 
     /**
@@ -292,14 +335,20 @@ final class content_domain_test extends advanced_testcase {
 
         $this->assertSame(content_domain::token(1, 2, $hour), content_domain::token(1, 2, $hour + HOURSECS - 1));
         $this->assertNotSame(content_domain::token(1, 2, $hour), content_domain::token(1, 2, $hour + HOURSECS));
-        $this->assertSame($hour + 3 * HOURSECS, content_domain::check_token(content_domain::token(1, 2, $hour), $hour)['expires']);
+        // A day at least: a session is renewed by every request while the page of the
+        // activity stays open, and the token in its URLs cannot be.
+        $this->assertSame($hour + 25 * HOURSECS, content_domain::check_token(content_domain::token(1, 2, $hour), $hour)['expires']);
         $this->assertSame(
-            $hour + 3 * HOURSECS,
+            $hour + 25 * HOURSECS,
             content_domain::check_token(content_domain::token(1, 2, $hour + HOURSECS - 1), $hour)['expires']
         );
 
         unset($CFG->sessiontimeout);
-        $this->assertSame($hour + 9 * HOURSECS, content_domain::check_token(content_domain::token(1, 2, $hour), $hour)['expires']);
+        $this->assertSame($hour + 25 * HOURSECS, content_domain::check_token(content_domain::token(1, 2, $hour), $hour)['expires']);
+
+        // Longer where an idle session lasts longer.
+        $CFG->sessiontimeout = 2 * DAYSECS;
+        $this->assertSame($hour + 49 * HOURSECS, content_domain::check_token(content_domain::token(1, 2, $hour), $hour)['expires']);
     }
 
     /**

@@ -99,7 +99,7 @@ final class content_endpoint_test extends advanced_testcase {
      */
     public function test_serves_a_package_file(): void {
         global $CFG;
-        $CFG->filelifetime = DAYSECS;
+        $CFG->filelifetime = WEEKSECS;
 
         $response = $this->request($this->file('index.html'));
 
@@ -110,7 +110,7 @@ final class content_endpoint_test extends advanced_testcase {
         $this->assertSame(content_domain::headers(), $response['headers']);
         // Never cached beyond the token it was requested with.
         $this->assertGreaterThan(0, $response['lifetime']);
-        $this->assertLessThanOrEqual(9 * HOURSECS, $response['lifetime']);
+        $this->assertLessThanOrEqual(25 * HOURSECS, $response['lifetime']);
 
         $CFG->filelifetime = 60;
         $this->assertSame(60, $this->request($this->file('index.html'))['lifetime']);
@@ -144,8 +144,10 @@ final class content_endpoint_test extends advanced_testcase {
         $this->assertStringContainsString('data-app-origin="https://www.example.com"', $body);
         $this->assertStringContainsString('data-entry="' . (int) $this->instance->revision . '/index.html"', $body);
         $this->assertStringContainsString('<title>Sound &amp; &quot;vision&quot; bold</title>', $body);
+        // The package frame gets what the activity frame was given (see view.php).
         $this->assertStringContainsString(
-            '<iframe id="exelearningobject" title="Sound &amp; &quot;vision&quot; bold" allow="fullscreen">',
+            '<iframe id="exelearningobject" title="Sound &amp; &quot;vision&quot; bold"'
+                . ' allow="fullscreen; autoplay; clipboard-write; encrypted-media">',
             $body
         );
         // The tracker must be there before the script that uses it.
@@ -315,6 +317,28 @@ final class content_endpoint_test extends advanced_testcase {
         $this->setAdminUser();
 
         $this->assertSame(['status' => 403], $this->request($this->file('index.html'), ['user' => (int) $outsider->id]));
+        // A token for a visitor who is not logged in names nobody, whoever is logged in.
+        $this->setAdminUser();
+        $this->assertSame(['status' => 403], $this->request($this->file('index.html'), ['user' => 0]));
+    }
+
+    /**
+     * The route is the path after content.php and nothing else. A `file` parameter
+     * belongs to the package (a PDF viewer page takes the document to show that way)
+     * and must not replace the route, as it does in get_file_argument().
+     */
+    public function test_route_is_the_path_after_the_script(): void {
+        $_GET['file'] = '../doc.pdf';
+        $server = ['SCRIPT_NAME' => '/mod/exelearning/content.php', 'PATH_INFO' => '/token/7/libs/pdfjs/web/viewer.html'];
+        $this->assertSame('/token/7/libs/pdfjs/web/viewer.html', content_endpoint::path($server));
+        unset($_GET['file']);
+
+        // Some servers repeat the script in PATH_INFO.
+        $server['PATH_INFO'] = '/mod/exelearning/content.php/token/7/index.html';
+        $this->assertSame('/token/7/index.html', content_endpoint::path($server));
+        // Nothing may climb out of the package.
+        $this->assertSame('/token/7/secret', content_endpoint::path(['PATH_INFO' => '/token/7/../../secret']));
+        $this->assertSame('', content_endpoint::path([]));
     }
 
     /**

@@ -72,8 +72,12 @@
         win.API = tracker.api;
         win.addEventListener('pagehide', function () { tracker.api.LMSFinish(); });
 
+        var frame = win.document.getElementById('exelearningobject');
+        // Every package page that loads is news for the Moodle page, which keeps the
+        // session alive on it: these requests do not carry its cookie.
+        frame.addEventListener('load', function () { post({ action: 'active' }); });
         // The fragment carries the gradebook deep link to an iDevice (see view.php).
-        win.document.getElementById('exelearningobject').src = root.getAttribute('data-entry') + win.location.hash;
+        frame.src = root.getAttribute('data-entry') + win.location.hash;
         post({ action: 'ready' });
         return tracker;
     }

@@ -57,7 +57,10 @@ define('ABORT_AFTER_CONFIG_CANCEL', true);
 require($CFG->dirroot . '/lib/setup.php');
 require_once($CFG->libdir . '/filelib.php');
 
-$response = \mod_exelearning\local\content_endpoint::resolve($host, (string) get_file_argument());
+$response = \mod_exelearning\local\content_endpoint::resolve(
+    $host,
+    \mod_exelearning\local\content_endpoint::path($_SERVER)
+);
 
 if ($response['status'] !== 200) {
     http_response_code($response['status']);
@@ -74,6 +77,11 @@ if (isset($response['body'])) {
     echo $response['body'];
     die;
 }
+
+// The file is sent by PHP even where the web server could ($CFG->xsendfile): handed
+// over, it would lose the headers above, which are what keeps the content apart, and
+// would need a location of its own in the server block of the content hosts.
+$CFG->xsendfile = '';
 
 // SVG icons of the package must render inline, as in exelearning_pluginfile().
 send_stored_file($response['file'], $response['lifetime'], 0, false, [

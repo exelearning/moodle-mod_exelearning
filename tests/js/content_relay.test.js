@@ -37,7 +37,7 @@ const CONFIG = {
 const CMI = { 'cmi.core.score.raw': '80' };
 
 /** Starts a relay on a page with the activity iframe and the hidden error notice. */
-function start({ ok = true } = {}) {
+function start({ ok = true, body = '{"ok":true}' } = {}) {
     const player = {};
     const frame = { hidden: false, contentWindow: player };
     const notice = { hidden: true };
@@ -51,8 +51,10 @@ function start({ ok = true } = {}) {
         setTimeout: (fn, ms) => setTimeout(fn, ms),
         clearTimeout: (id) => clearTimeout(id),
     };
-    const outcome = { ok };
-    const fetch = vi.fn(() => Promise.resolve({ ok: outcome.ok }));
+    const outcome = { ok, body };
+    // What track.php answers to a recorded commit, unless the test says otherwise.
+    const text = vi.fn(() => Promise.resolve(outcome.body));
+    const fetch = vi.fn(() => Promise.resolve({ ok: outcome.ok, text }));
     const sendBeacon = vi.fn(() => true);
     init(CONFIG, { window: win, fetch, sendBeacon });
     const message = (data, from = {}) => listeners.message({
@@ -60,7 +62,7 @@ function start({ ok = true } = {}) {
         source: 'source' in from ? from.source : player,
         origin: 'origin' in from ? from.origin : CONTENT,
     });
-    return { frame, notice, listeners, fetch, sendBeacon, message, outcome };
+    return { frame, notice, listeners, fetch, text, sendBeacon, message, outcome };
 }
 
 const track = (extra = {}) => ({ type: 'mod_exelearning', action: 'track', cmi: CMI, ...extra });
@@ -77,7 +79,10 @@ describe('content relay', () => {
         expect(page.fetch).toHaveBeenCalledTimes(1);
         const [url, request] = page.fetch.mock.calls[0];
         expect(url).toBe(CONFIG.trackurl);
-        expect(request).toMatchObject({ method: 'POST', credentials: 'same-origin', keepalive: true });
+        expect(request).toMatchObject({ method: 'POST', credentials: 'same-origin' });
+        // An ordinary save is not kept alive: the browser refuses a kept-alive body
+        // over 64 KiB, and what a cancelled save carried goes with the beacon anyway.
+        expect(request.keepalive).toBeUndefined();
         expect(JSON.parse(request.body)).toEqual({
             id: 42,
             session: 'tok',
@@ -166,6 +171,61 @@ describe('content relay', () => {
         await vi.advanceTimersByTimeAsync(0);
         page.listeners.pagehide();
         expect(page.sendBeacon).toHaveBeenCalledTimes(1);
+    });
+
+    // track.php is a Moodle AJAX script: an expired session or a rejected session key
+    // is answered with HTTP 200 and the error in the body.
+    it.each([
+        ['a Moodle error', '{"error":"Invalid sesskey","errorcode":"invalidsesskey"}'],
+        ['a refusal of the endpoint', '{"ok":false,"error":"maxattemptsreached"}'],
+        ['a page that is not the endpoint answer', '<!DOCTYPE html><html><body>Log in</body></html>'],
+    ])('keeps data that was answered with %s and status 200', async (label, body) => {
+        const page = start({ body });
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(0);
+        page.listeners.pagehide();
+        expect(page.sendBeacon).toHaveBeenCalledTimes(1);
+    });
+
+    it('takes data as saved when the endpoint recorded it without publishing the grade', async () => {
+        const page = start({ body: '{"ok":false,"attempt":1,"rawscore":80}' });
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(0);
+        page.listeners.pagehide();
+        expect(page.sendBeacon).not.toHaveBeenCalled();
+    });
+
+    it('sends nothing more when the same data arrives again while it is being saved', async () => {
+        const page = start();
+        page.message(track());
+        vi.advanceTimersByTime(500);                    // the save leaves
+        page.message(track());                          // the same data, written again
+        await vi.advanceTimersByTimeAsync(0);           // the save is confirmed
+        await vi.advanceTimersByTimeAsync(500);         // the second timer fires
+        expect(page.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    // Without a content domain every request for a package page carries the session
+    // cookie and renews the session. A content host never sees that cookie.
+    it('keeps the Moodle session alive while the package is in use, once a minute at most', async () => {
+        const page = start();
+        page.message({ type: 'mod_exelearning', action: 'active' });
+        expect(page.fetch).toHaveBeenCalledTimes(1);
+        const [url, request] = page.fetch.mock.calls[0];
+        expect(url).toBe(CONFIG.trackurl);
+        // A commit without a score: track.php acknowledges it and records nothing.
+        expect(JSON.parse(request.body)).toEqual({ id: 42, session: 'tok', cmi: {}, sesskey: 'KEY' });
+        // The answer is read to its end: a request nobody reads stays open in the browser.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(page.text).toHaveBeenCalledTimes(1);
+        page.message({ type: 'mod_exelearning', action: 'active' });
+        expect(page.fetch).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(60000);
+        page.message({ type: 'mod_exelearning', action: 'active' });
+        expect(page.fetch).toHaveBeenCalledTimes(2);
+        // Nothing to send when the page is left: it was not data.
+        page.listeners.pagehide();
+        expect(page.sendBeacon).not.toHaveBeenCalled();
     });
 
     it('keeps data whose request failed', async () => {

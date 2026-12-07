@@ -210,3 +210,16 @@ Feature: View a mod_exelearning activity and its attempts report
       | exelearning | Teacher student vw | C1     | exets    | 1                  |
     And I am on the "Teacher student vw" "exelearning activity" page logged in as student1
     Then the "src" attribute of "iframe#exelearningobject" "css_element" should contain "exe-teacher=1"
+
+  # On a content domain the activity frame is on another origin, where a browser gives
+  # it nothing it was not handed: autoplay, the clipboard and protected media are
+  # named. Served from this site the package has them already, and the list stays short.
+  Scenario: The activity frame is handed what a package needs on a content domain
+    Given the following config values are set as admin:
+      | contentdomain | exelearningusercontent.test | exelearning |
+    When I am on the "Evaluable unit" "exelearning activity" page logged in as student1
+    Then the "allow" attribute of "iframe#exelearningobject" "css_element" should contain "fullscreen; autoplay; clipboard-write; encrypted-media"
+
+  Scenario: The activity frame is handed only the full screen without a content domain
+    When I am on the "Evaluable unit" "exelearning activity" page logged in as student1
+    Then the "allow" attribute of "iframe#exelearningobject" "css_element" should not contain "autoplay"

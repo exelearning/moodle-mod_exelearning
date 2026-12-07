@@ -451,7 +451,8 @@ if (!$mainfile) {
         'title'  => format_string($exelearning->name),
         'width'  => '100%',
         'height' => '650',
-        'allow'  => 'fullscreen',
+        // On another origin the frame gets no feature it is not handed (content_domain::ALLOW).
+        'allow'  => $contentdomain ? \mod_exelearning\local\content_domain::ALLOW : 'fullscreen',
         'sandbox' => 'allow-scripts allow-same-origin allow-popups allow-forms allow-popups-to-escape-sandbox allow-downloads',
         'style'  => 'border: 1px solid var(--bs-border-color, #dee2e6); border-radius: .5rem;',
     ]);

@@ -32,7 +32,7 @@ const APP = 'https://moodle.example';
  * document, so the tracker (which reads the global document) sees the iDevices in it.
  */
 function makeWindow({ embedded = true, hash = '' } = {}) {
-    const frame = { src: '', contentDocument: document };
+    const frame = { src: '', contentDocument: document, addEventListener: (type, fn) => { frame['on' + type] = fn; } };
     vi.spyOn(document, 'getElementById').mockImplementation((id) => {
         return id === 'exelearningobject' ? frame : document.querySelector('#' + id);
     });
@@ -98,6 +98,16 @@ describe('content player', () => {
             answered: ['ide-q'],
             flush: false,
         });
+    });
+
+    // The Moodle page keeps the session alive on this news (js/content_relay.js).
+    it('reports every package page that loads', () => {
+        const { win, frame } = makeWindow();
+        boot(win);
+        const before = win.parent.postMessage.mock.calls.length;
+        frame.onload();
+        expect(win.parent.postMessage.mock.calls.length).toBe(before + 1);
+        expect(win.parent.postMessage.mock.calls[before]).toEqual([{ type: 'mod_exelearning', action: 'active' }, APP]);
     });
 
     it('hands over what is left when the page is closed', () => {

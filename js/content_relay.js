@@ -56,6 +56,8 @@
         var pending = null;
         var timer = null;
         var ready = false;
+        // When the Moodle session was last kept alive.
+        var touched = 0;
 
         function frame() { return doc.getElementById(config.iframeid); }
 
@@ -69,21 +71,55 @@
             win.setTimeout(function () { if (!ready) { showError(true); } }, ms);
         }
 
-        function save() {
-            timer = null;
-            var body = pending;
-            fetchFn(config.trackurl, {
+        function post(body) {
+            return fetchFn(config.trackurl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: body,
-                credentials: 'same-origin',
-                keepalive: true
-            }).then(function (response) {
-                // A newer body may have arrived meanwhile; a failed one stays pending and
-                // goes out with the next save or when the page is left.
-                if (response.ok && pending === body) { pending = null; }
-                return null;
+                credentials: 'same-origin'
+            });
+        }
+
+        // Whether the answer says the commit was recorded. A 2xx status alone does not:
+        // track.php is a Moodle AJAX script, and Moodle answers a failed one (expired
+        // session, rejected key) with HTTP 200 and the error in the body. The endpoint's
+        // own answer always has "ok", and names an error when it recorded nothing.
+        function recorded(response, text) {
+            if (!response.ok) { return false; }
+            try {
+                var answer = JSON.parse(text);
+                return !!answer && typeof answer.ok === 'boolean' && !answer.error;
+            } catch (e) { return false; }
+        }
+
+        function save() {
+            timer = null;
+            var body = pending;
+            // The same data may have been confirmed since this save was set.
+            if (!body) { return; }
+            // Not kept alive: the browser refuses a kept-alive body over 64 KiB, and a
+            // save cancelled by leaving the page is still pending for the beacon.
+            post(body).then(function (response) {
+                return response.text().then(function (text) {
+                    // A newer body may have arrived meanwhile; a failed one stays pending
+                    // and goes out with the next save or when the page is left.
+                    if (recorded(response, text) && pending === body) { pending = null; }
+                    return null;
+                });
             }).catch(function () { return null; });
+        }
+
+        // A content host never sees the session cookie, so the requests for the package
+        // no longer renew the Moodle session as they do without a content domain. A
+        // commit without a score does: track.php acknowledges it and records nothing.
+        function touch() {
+            var now = Date.now();
+            if (now - touched < 60000) { return; }
+            touched = now;
+            // The answer is read to its end, or the browser keeps the request open.
+            post(JSON.stringify({ id: config.cmid, session: config.session, cmi: {}, sesskey: config.sesskey }))
+                .then(function (response) { return response.text(); })
+                .catch(function () { return null; });
         }
 
         function track(data) {
@@ -120,6 +156,8 @@
                 showError(false);
             } else if (data.action === 'track') {
                 track(data);
+            } else if (data.action === 'active') {
+                touch();
             }
         }
 

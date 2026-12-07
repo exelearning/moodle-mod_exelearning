@@ -52,6 +52,26 @@ final class content_endpoint {
     ];
 
     /**
+     * The path after content.php in a request.
+     *
+     * Not get_file_argument(): for any script but pluginfile.php it takes a `file`
+     * parameter before the path, and that parameter belongs to the package (a PDF
+     * viewer page is told the document to show with it).
+     *
+     * @param array $server The request, as in $_SERVER.
+     * @return string The path, starting with a slash; empty when there is none.
+     */
+    public static function path(array $server): string {
+        $path = (string) ($server['PATH_INFO'] ?? '');
+        $script = (string) ($server['SCRIPT_NAME'] ?? '');
+        // Some servers repeat the script in PATH_INFO.
+        if ($script !== '' && str_starts_with($path, $script)) {
+            $path = substr($path, strlen($script));
+        }
+        return clean_param($path, PARAM_PATH);
+    }
+
+    /**
      * Resolves a request for a content host.
      *
      * @param string $host Request host.
@@ -134,17 +154,20 @@ final class content_endpoint {
      * @return bool
      */
     private static function can_view(int $userid, stdClass $course, stdClass $cm, context $context): bool {
-        global $DB;
+        global $CFG, $DB;
 
         if ($userid > 0) {
             $user = $DB->get_record('user', ['id' => $userid, 'deleted' => 0, 'suspended' => 0]);
             if (!$user || $user->auth === 'nologin') {
                 return false;
             }
-            // The request has no session (NO_MOODLE_COOKIES): this sets the user for
-            // this request only, as core does for tokenpluginfile.php.
-            \core\session\manager::set_user($user);
+        } else {
+            // A token for a visitor who is not logged in names nobody, whoever $USER is.
+            $user = (object) ['id' => 0, 'mnethostid' => $CFG->mnet_localhost_id];
         }
+        // The request has no session (NO_MOODLE_COOKIES): this sets the user for this
+        // request only, as core does for tokenpluginfile.php.
+        \core\session\manager::set_user($user);
         try {
             require_course_login($course, true, $cm, false, true);
             require_capability('mod/exelearning:view', $context);
@@ -194,6 +217,7 @@ final class content_endpoint {
         $title = s(format_string($exelearning->name, true, ['context' => $context, 'escape' => false]));
         $lang = s(str_replace('_', '-', current_language()));
         $apporigin = s(content_domain::app_origin());
+        $allow = content_domain::ALLOW;
         return <<<HTML
 <!DOCTYPE html>
 <html lang="{$lang}" data-app-origin="{$apporigin}" data-entry="{$entry}">
@@ -204,7 +228,7 @@ final class content_endpoint {
 <style>html,body{height:100%;margin:0}iframe{border:0;width:100%;height:100%;display:block}</style>
 </head>
 <body>
-<iframe id="exelearningobject" title="{$title}" allow="fullscreen"></iframe>
+<iframe id="exelearningobject" title="{$title}" allow="{$allow}"></iframe>
 <script src="scorm_tracker.js"></script>
 <script src="content_player.js"></script>
 </body>

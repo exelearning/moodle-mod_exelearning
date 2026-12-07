@@ -61,6 +61,18 @@ final class content_domain {
     public const SANDBOX = 'allow-scripts allow-same-origin allow-popups allow-forms'
         . ' allow-popups-to-escape-sandbox allow-downloads';
 
+    /**
+     * What the activity frame, and the package frame inside it, may use on a content
+     * domain (their `allow` attribute).
+     *
+     * A frame on another origin gets no feature its parent does not hand it. A package
+     * served from the Moodle origin has them all, so the ones a package needs are named:
+     * playing media it starts itself, copying to the clipboard and protected media.
+     * Camera, microphone and location are left out on purpose: a permission the user
+     * gave this Moodle site would pass to the package without a question.
+     */
+    public const ALLOW = 'fullscreen; autoplay; clipboard-write; encrypted-media';
+
     /** Leaves room for the label and its dot within the 253-byte limit of a DNS name. */
     private const MAX_HOST_LENGTH = 253 - 64;
 
@@ -97,7 +109,7 @@ final class content_domain {
      *
      * @param string $apphost Host of $CFG->wwwroot.
      * @param string $contenthost Content domain host.
-     * @return string same, app-under-content, content-under-app or unrelated.
+     * @return string same, app-under-content, content-under-app, sibling or unrelated.
      */
     public static function relation(string $apphost, string $contenthost): string {
         $apphost = strtolower($apphost);
@@ -109,6 +121,14 @@ final class content_domain {
         }
         if (str_ends_with($contenthost, '.' . $apphost)) {
             return 'content-under-app';
+        }
+        // Next to each other under one parent domain (moodle.example.org and
+        // content.example.org). Without the list of public suffixes the parent is taken
+        // to be the last two labels, which also matches two sites under one such as
+        // co.uk: this only decides a warning, and one too many is the safe mistake.
+        $parent = static fn(string $host): string => implode('.', array_slice(explode('.', $host), -2));
+        if (substr_count($apphost, '.') > 0 && $parent($apphost) === $parent($contenthost)) {
+            return 'sibling';
         }
         return 'unrelated';
     }
@@ -157,17 +177,20 @@ final class content_domain {
     }
 
     /**
-     * Whether the content domain is a subdomain of the Moodle host.
+     * Whether the content domain is on the same site as the Moodle host: a subdomain
+     * of it, or a host next to it under the same parent domain.
      *
-     * That is a different origin but the same site: cookies set for the parent domain
-     * reach the content and SameSite does not separate the two. It works, with less
-     * isolation, so the settings page warns instead of refusing.
+     * That is a different origin but the same site: a cookie set for the shared parent
+     * domain reaches both (a package can set one that Moodle then receives) and
+     * SameSite does not separate the two. It works, with less isolation, so the
+     * settings page warns instead of refusing.
      *
      * @return bool
      */
     public static function same_site(): bool {
         $domain = self::get();
-        return $domain !== null && self::relation(self::app_host(), $domain['host']) === 'content-under-app';
+        return $domain !== null
+            && in_array(self::relation(self::app_host(), $domain['host']), ['content-under-app', 'sibling'], true);
     }
 
     /**
@@ -210,10 +233,27 @@ final class content_domain {
      * @return string
      */
     private static function secret(): string {
+        global $DB;
         $secret = (string) get_config('exelearning', 'contentsecret');
-        if ($secret === '') {
-            $secret = bin2hex(random_bytes(32));
-            set_config('contentsecret', $secret, 'exelearning');
+        if ($secret !== '') {
+            return $secret;
+        }
+        // The first views after the mode is turned on arrive together. One of them
+        // creates the secret and the others take it: each storing its own would leave
+        // the labels and tokens of all but the last one worth nothing.
+        $lock = \core\lock\lock_config::get_lock_factory('mod_exelearning')->get_lock('contentsecret', 10);
+        try {
+            // Read from the table: this request's configuration was loaded before.
+            $key = ['plugin' => 'exelearning', 'name' => 'contentsecret'];
+            $secret = (string) $DB->get_field('config_plugins', 'value', $key);
+            if ($secret === '') {
+                $secret = bin2hex(random_bytes(32));
+                set_config('contentsecret', $secret, 'exelearning');
+            }
+        } finally {
+            if ($lock) {
+                $lock->release();
+            }
         }
         return $secret;
     }
@@ -263,9 +303,12 @@ final class content_domain {
      * Issues the access token that goes in a content URL.
      *
      * The expiry is rounded to the hour so that every view within the same hour gets
-     * the same URL and the browser can reuse what it cached. The token lasts as long
-     * as an idle Moodle session; what the user may see is checked again on every
-     * request, so it never outlives an unenrolment.
+     * the same URL and the browser can reuse what it cached. The token lasts a day, or
+     * as long as an idle Moodle session where that is longer. It is in every URL of the
+     * package and cannot be renewed while the activity stays open, as the session is by
+     * each save: one that ended with an idle session would cut off a learner still at
+     * work. What the user may see is checked again on every request, so it never
+     * outlives an unenrolment.
      *
      * @param int $contextid Module context id.
      * @param int $userid User the content is served to; 0 for a visitor who is not logged in.
@@ -274,7 +317,7 @@ final class content_domain {
      */
     public static function token(int $contextid, int $userid, ?int $now = null): string {
         global $CFG;
-        $lifetime = (int) ($CFG->sessiontimeout ?? 0) ?: 8 * HOURSECS;
+        $lifetime = max((int) ($CFG->sessiontimeout ?? 0), DAYSECS);
         $expires = (intdiv($now ?? time(), HOURSECS) + 1) * HOURSECS + $lifetime;
         $claims = "{$contextid}-{$userid}-{$expires}";
         return $claims . '-' . hash_hmac('sha256', "token\n{$claims}", self::secret());

@@ -48,9 +48,15 @@ the same *site*, and three protections work per site:
   session cookie is sent with them.
 - **Process isolation.** Browsers may run two origins of the same site in one process.
 
-A subdomain of the Moodle host is accepted, and the settings page shows a warning.
-The Moodle host itself, or a parent of it (`example.org` for `moodle.example.org`),
-is refused.
+The same holds for a host next to the Moodle one under the same parent domain:
+`content.example.org` beside `moodle.example.org`. A package there can set a cookie
+for `example.org`, and the browser sends it to Moodle.
+
+A subdomain of the Moodle host and a host that shares its parent domain are accepted,
+and the settings page shows a warning. The plugin has no list of public suffixes, so
+it takes the last two labels of each host as the parent domain: two sites under a
+suffix such as `co.uk` get the warning too, and can ignore it. The Moodle host itself,
+or a parent of it (`example.org` for `moodle.example.org`), is refused.
 
 ## DNS and TLS
 
@@ -186,6 +192,8 @@ the certificate and that the web server passes the host through.
 | `localStorage`, IndexedDB of the package | shared with Moodle and every other package | separate for each activity |
 | Package URL opened outside the iframe | runs in the Moodle origin | runs in the content origin, sandboxed |
 | Grades and attempts | recorded | recorded |
+| Autoplay, clipboard, protected media | available | handed to the frame (`allow`) |
+| Camera, microphone, location | available, with the permissions given to the Moodle site | not available |
 
 ## How it works
 
@@ -196,8 +204,9 @@ the certificate and that the web server passes the host through.
   URL carries a token issued by `view.php` that names the user and the activity. On
   each request the endpoint checks the token, that the host is the one of that
   activity, and that the user may view the activity at that moment. The token lasts
-  as long as an idle Moodle session; it is not a Moodle user key and is worth nothing
-  outside the activity it was issued for.
+  a day, or as long as an idle Moodle session where that is longer: it is in every
+  URL of the package and cannot be renewed while the activity stays open. It is not
+  a Moodle user key and is worth nothing outside the activity it was issued for.
 - **The player page.** The iframe loads a small page of the plugin on the content
   origin, which frames the package. The SCORM 1.2 runtime of the package finds its
   `API` there, as it found it in the Moodle page before, and the tracker reads the
@@ -206,6 +215,12 @@ the certificate and that the web server passes the host through.
   page accepts a message only from the activity iframe and only from the activity's
   content origin, and makes the `track.php` request itself, so the session key never
   leaves Moodle. The server validates the data exactly as before.
+- **Keeping the session alive.** The requests for the package no longer carry the
+  session cookie, so they no longer renew the Moodle session. The player page reports
+  each package page that loads, and the Moodle page renews the session on that news,
+  once a minute at most, with a `track.php` request that carries no score and records
+  nothing. Reading one page for longer than the session lasts ends the session, as it
+  does without a content domain.
 
 ## Limits
 
@@ -214,7 +229,23 @@ the certificate and that the web server passes the host through.
   user and of the activity context, and lets its holder fetch the files of that
   activity as that user until it expires. It gives no access to Moodle.
 - A failed save is retried by the Moodle page and sent again when the page is left;
-  the package itself is told the data was saved as soon as it is handed over.
+  the package itself is told the data was saved as soon as it is handed over. A save
+  that Moodle answers with an error (an expired session) counts as failed, whatever
+  its status.
+- What a package first writes while the Moodle page is being closed is not saved. The
+  browser tells the Moodle page first that it is going away, and the package after it;
+  by then nobody is left to receive what the package hands over. Everything written
+  before that moment is sent. Without a content domain the limit is the same in
+  Chrome and Edge, which refuse the synchronous request the package would make.
+- What is sent when the page is left cannot be larger than 64 KiB, the limit browsers
+  put on a request that outlives its page. An ordinary save has no limit.
+- The frame is handed autoplay, the clipboard and protected media. Camera, microphone
+  and location are not handed over: a permission the user gave the Moodle site would
+  pass to the package without a question. A package that needs them does not work on
+  a content domain.
+- The files are sent by PHP on content hosts even where `$CFG->xsendfile` lets the
+  web server send them: handed over, they would lose the headers that keep the
+  content apart.
 - Access that exists only in the Moodle session does not reach the content host. A
   guest who entered a course guest-access password sees the error instead of the
   package; guest access without a password works.
