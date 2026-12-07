@@ -34,6 +34,12 @@ package-lock.json
 vitest.config.mjs
 tests/js/*
 
+# Browser tests of the external-media bridge (Playwright) and the script that checks
+# the reference copies of that bridge against eXeLearning core: development only.
+playwright-embed.config.cjs
+tests/e2e/*
+tools/
+
 # Internal documentation (README.md and CHANGELOG.md are shipped). docs/ is
 # developer/maintainer material (architecture notes, audits, internal decision
 # references) with no runtime role — administrators read the README and the

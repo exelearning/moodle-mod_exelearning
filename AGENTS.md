@@ -21,8 +21,10 @@ supported version to follow an external example.
 - SCORM 1.2 is the only browser tracking channel (DEC-122-01). Do not restore xAPI,
   LRS, cmi5 or eXeLearning Online without an explicit scope change.
 - Preserve the native sidebar, preview/grading separation and activity permissions.
-  The same-origin sandbox has accepted risks and real bridge dependencies; consult
-  [TRACKING](docs/TRACKING.md) before changing iframe permissions.
+  The package viewer is a sandboxed opaque-origin iframe (DEC-80-01, DEC-80-02) that
+  reaches Moodle only through its `postMessage` bridges; consult
+  [TRACKING](docs/TRACKING.md) before changing iframe permissions, a bridge or how
+  package files are served.
 - Only ODE 2.0 v4; no legacy `.elp` or `iteexe_online`. Do not vendor external
   repositories into plugin code. Authorized skills under `.agents/` are development
   tooling excluded from the ZIP, not production dependencies.
@@ -78,6 +80,8 @@ tags, never SHA pins; checkout `v7`, create-pull-request `v8`, and update-agent-
 
 [DEVELOPMENT](DEVELOPMENT.md) documents commands; Makefile and CI resolve discrepancies.
 `make test ARGS=mod/exelearning/tests/track_test.php`, `make test-js`, `make check-version`.
+`npm run test:e2e:embed` runs the external-media bridge in a real browser (Playwright;
+local only, CI does not run it).
 Do not point PHPUnit at the entire plugin directory: its `vendor/` can cause collisions.
 
 For architecture decisions, read [research/AGENTS.md](research/AGENTS.md) and the

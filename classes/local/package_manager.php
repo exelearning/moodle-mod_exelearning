@@ -138,7 +138,8 @@ final class package_manager {
         // The gradesyncrev marker keeps content-only packages from being rescanned on
         // every view: grade_sync stamps max(revision, 1) once a revision is scanned.
         $needssync = (int) $instance->gradesyncrev < max((int) $instance->revision, 1);
-        if (($entry && !$needssync) || !self::get_stored_package($contextid)) {
+        $healthy = $entry && !$needssync && self::has_bridge($contextid, (int) $instance->revision);
+        if ($healthy || !self::get_stored_package($contextid)) {
             return $entry;
         }
         $lock = self::get_package_lock((int) $instance->id);
@@ -150,7 +151,10 @@ final class package_manager {
             $current = $DB->get_record('exelearning', ['id' => $instance->id], 'id, revision, gradesyncrev', MUST_EXIST);
             $instance->revision = (int) $current->revision;
             $entry = $fs->get_file($contextid, 'mod_exelearning', 'content', $instance->revision, '/', 'index.html') ?: null;
-            if (!$entry) {
+            // Packages extracted before the secure-mode bridge client existed (DEC-80-02)
+            // have index.html but no libs/exe_scorm_bridge.js: re-extract them once so
+            // the bridge scripts are copied and injected.
+            if (!$entry || !self::has_bridge($contextid, $instance->revision)) {
                 try {
                     self::extract_stored($contextid, $instance->revision);
                     $entry = $fs->get_file($contextid, 'mod_exelearning', 'content', $instance->revision, '/', 'index.html')
@@ -172,7 +176,30 @@ final class package_manager {
     }
 
     /**
-     * Whether both extracted SCORM files match this plugin's bundled pair.
+     * Whether the extracted revision carries the secure-mode bridge client (DEC-80-02).
+     *
+     * @param int $contextid Module context id.
+     * @param int $revision Content revision.
+     * @return bool
+     */
+    private static function has_bridge(int $contextid, int $revision): bool {
+        return (bool) get_file_storage()->get_file(
+            $contextid,
+            'mod_exelearning',
+            'content',
+            $revision,
+            '/libs/',
+            'exe_scorm_bridge.js'
+        );
+    }
+
+    /**
+     * Whether the scripts this plugin puts in a package match the ones it ships now: the
+     * SCORM pair, and the tracker, the bridge and the external media client.
+     *
+     * The page that hosts a package always runs the current scripts, so a package left
+     * with older ones would keep a bug the plugin has fixed, or talk to its host in a
+     * protocol the host no longer speaks.
      *
      * @param int $contextid Module context id.
      * @param int $revision Extracted content revision.
@@ -180,17 +207,37 @@ final class package_manager {
      */
     private static function runtime_is_current(int $contextid, int $revision): bool {
         $fs = get_file_storage();
-        $current = true;
+        $assets = [];
         foreach (['SCORM_API_wrapper.js', 'SCOFunctions.js'] as $name) {
-            $asset = __DIR__ . '/../../assets/scorm/' . $name;
-            if (!is_file($asset)) {
+            $assets[$name] = __DIR__ . '/../../assets/scorm/' . $name;
+            if (!is_file($assets[$name])) {
                 // As in extract_stored(), never attempt to install half a runtime.
                 return true;
             }
-            $file = $fs->get_file($contextid, 'mod_exelearning', 'content', $revision, '/libs/', $name);
-            $current = $current && $file && $file->get_contenthash() === sha1_file($asset);
         }
-        return $current;
+        // One that is missing here is not installed either (see extract_stored()).
+        $assets += array_filter(self::client_assets(), 'is_file');
+        foreach ($assets as $name => $asset) {
+            $file = $fs->get_file($contextid, 'mod_exelearning', 'content', $revision, '/libs/', $name);
+            if (!$file || $file->get_contenthash() !== sha1_file($asset)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The scripts of this plugin copied into the libs/ folder of every package, which
+     * run inside the package document (DEC-80-01).
+     *
+     * @return string[] Name in libs/ => path in the plugin.
+     */
+    private static function client_assets(): array {
+        return [
+            'scorm_tracker.js' => __DIR__ . '/../../js/scorm_tracker.js',
+            'exe_scorm_bridge.js' => __DIR__ . '/../../js/scorm_bridge_shim.js',
+            'exe_embed_shim.js' => __DIR__ . '/../../js/exe_external_media/exe-external-media-child.min.js',
+        ];
     }
 
     /**
@@ -428,14 +475,19 @@ final class package_manager {
             }
             $runtimepaths[$shimname] = $assetpath;
         }
-        foreach ($runtimepaths as $shimname => $assetpath) {
+        // Refresh the opaque viewer bridge and media client alongside the runtime (DEC-80-01).
+        $clientassets = $runtimepaths + self::client_assets();
+        foreach ($clientassets as $destname => $assetpath) {
+            if (!is_file($assetpath)) {
+                continue;
+            }
             $present = $fs->get_file(
                 $context->id,
                 'mod_exelearning',
                 'content',
                 (int) $data->revision,
                 '/libs/',
-                $shimname
+                $destname
             );
             if ($present) {
                 $present->delete();
@@ -446,7 +498,7 @@ final class package_manager {
                 'filearea'  => 'content',
                 'itemid'    => (int) $data->revision,
                 'filepath'  => '/libs/',
-                'filename'  => $shimname,
+                'filename'  => $destname,
             ], $assetpath);
         }
 

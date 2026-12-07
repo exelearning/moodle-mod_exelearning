@@ -36,10 +36,11 @@ final class package_runtime_test extends advanced_testcase {
     /**
      * Creates an extracted activity, optionally simulating its previous runtime.
      *
-     * @param bool $outdated Whether to replace the stored wrapper with old bytes.
+     * @param bool $outdated Whether to replace a stored script with old bytes.
+     * @param string $script The script of the package's libs/ folder to replace.
      * @return array{0: \stdClass, 1: int} Activity and module context id.
      */
-    private function create_activity(bool $outdated = true): array {
+    private function create_activity(bool $outdated = true, string $script = 'SCORM_API_wrapper.js'): array {
         $this->resetAfterTest();
         $this->setAdminUser();
         $course = $this->getDataGenerator()->create_course();
@@ -49,14 +50,14 @@ final class package_runtime_test extends advanced_testcase {
         $contextid = (int) \context_module::instance($cm->id)->id;
         if ($outdated) {
             $fs = get_file_storage();
-            $file = $fs->get_file($contextid, 'mod_exelearning', 'content', $instance->revision, '/libs/', 'SCORM_API_wrapper.js');
+            $file = $fs->get_file($contextid, 'mod_exelearning', 'content', $instance->revision, '/libs/', $script);
             $record = [
                 'contextid' => $contextid,
                 'component' => 'mod_exelearning',
                 'filearea' => 'content',
                 'itemid' => $instance->revision,
                 'filepath' => '/libs/',
-                'filename' => 'SCORM_API_wrapper.js',
+                'filename' => $script,
             ];
             $file->delete();
             $fs->create_file_from_string($record, '// Previous runtime.');
@@ -101,6 +102,44 @@ final class package_runtime_test extends advanced_testcase {
         $this->assertSame($instance->revision, $staleviewer->revision);
         package_manager::refresh_runtime($contextid, $instance);
         $this->assertSame($oldrevision + 1, $instance->revision);
+    }
+
+    /**
+     * The scripts of this plugin that a package carries, by their name in its libs/ folder.
+     *
+     * @return array[]
+     */
+    public static function baked_scripts(): array {
+        return [
+            'tracker' => ['scorm_tracker.js', 'js/scorm_tracker.js'],
+            'bridge' => ['exe_scorm_bridge.js', 'js/scorm_bridge_shim.js'],
+            'external media' => ['exe_embed_shim.js', 'js/exe_external_media/exe-external-media-child.min.js'],
+        ];
+    }
+
+    /**
+     * A package carries its own copy of the tracker, the bridge and the external media
+     * client, made when it was extracted. A fix to any of them in a later version of
+     * the plugin has to reach the packages that exist already, as a fix to the SCORM
+     * pair does: the page that hosts them is always the current one.
+     *
+     * @dataProvider baked_scripts
+     * @param string $name Name in the libs/ folder of the package.
+     * @param string $source Path of the script in the plugin.
+     */
+    public function test_refresh_replaces_an_outdated_plugin_script(string $name, string $source): void {
+        global $CFG;
+        [$instance, $contextid] = $this->create_activity(true, $name);
+        $oldrevision = (int) $instance->revision;
+
+        package_manager::refresh_runtime($contextid, $instance);
+
+        $this->assertSame($oldrevision + 1, (int) $instance->revision);
+        $file = get_file_storage()->get_file($contextid, 'mod_exelearning', 'content', $instance->revision, '/libs/', $name);
+        $this->assertSame(sha1_file($CFG->dirroot . '/mod/exelearning/' . $source), $file->get_contenthash());
+        // Once is enough.
+        package_manager::refresh_runtime($contextid, $instance);
+        $this->assertSame($oldrevision + 1, (int) $instance->revision);
     }
 
     /**

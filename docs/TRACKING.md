@@ -20,12 +20,18 @@ wrapper. The plugin supplies the `window.API` object those iDevices look for, th
 funnels every channel into **one** server-side scoring method, `track::ingest()`.
 
 ```
- eXeLearning iDevice JS (pipwerks SCORM 1.2)         [inside same-origin iframe]
+ eXeLearning iDevice JS (pipwerks SCORM 1.2)         [inside the opaque-origin iframe]
         │  LMSSetValue / LMSCommit / LMSFinish
         ▼
- window.API shim          view.php:380-537   (inline JS in the parent window)
+ window.API shim          libs/exe_scorm_bridge.js + libs/scorm_tracker.js   (in the package page)
         │  buffers CMI pairs; on cmi.suspend_data, resolves each scored iDevice
-        │  to its stable objectid by reading the iframe DOM (DEC-5-01)
+        │  to its stable objectid from the page's own DOM (DEC-5-01)
+        │  postMessage { exelearningBridge:<nonce>, type:'scorm', action:'track',
+        │                cmi, itemscores, answered }
+        ▼
+ relay                    js/scorm_bridge_relay.js   (inline in view.php, the Moodle page)
+        │  takes a message only from the window of the package frame, with the nonce;
+        │  adds the sesskey, which the package never sees
         │  POST { id:<cmid>, sesskey, session, cmi, itemscores, answered }
         ▼
  track.php                (sesskey + capability; web/AJAX entry)
@@ -54,6 +60,38 @@ re-shapes its typed params into the `{cmi, session, itemscores}` payload
 (`save_track.php:110-134`) and delegates; it never re-implements scoring. Web and WS
 therefore **cannot diverge** on normalisation, objectid filtering, overall recompute,
 clamping or the attempt cap — those live in one unit-tested place.
+
+## The bridge (DEC-80-01)
+
+The package frame has no origin, so it cannot call `track.php` itself: it holds neither
+the session cookie nor the `sesskey`. Two scripts stand between the iDevices and the
+endpoint.
+
+- **In the package page**, `libs/exe_scorm_bridge.js` (`js/scorm_bridge_shim.js`) builds
+  the tracker of `libs/scorm_tracker.js` and gives it a transport that posts to the
+  parent. Both files, and the external-media client `libs/exe_embed_shim.js`, are copied
+  into every package when it is extracted; `package_manager::refresh_runtime()` replaces
+  them, as it does the SCORM runtime, when the plugin ships newer ones, so a fix reaches
+  the packages that exist already.
+- **Each page of a package is a new document, with a new tracker.** The attempt has to go
+  on from one to the next, or the server would grade the package on its last page alone.
+  A document without an origin has no storage, so the tracker's state (the CMI values,
+  the per-iDevice scores, which iDevices were answered) is kept in the name of the frame's
+  window, under the prefix `exelearning-scorm:`, and written each time it changes: a name
+  written while the page is going away is lost (Chromium drops what `pagehide` writes).
+  The package can read and change it, as it can call the API; the server validates what
+  arrives either way.
+- **In the Moodle page**, `js/scorm_bridge_relay.js` takes a message only when it comes
+  from the window of the package frame and carries the nonce of the handshake, and
+  forwards it to `track.php`. A save counts as made only when `track.php` says it was
+  recorded: Moodle answers a failure of an AJAX script (an expired session, a wrong
+  `sesskey`) with HTTP 200 and an error body. A save that was not recorded is tried again
+  three times, five seconds apart, and whatever is still pending when the page is left
+  goes out with `sendBeacon`. There is no message to the learner when every try fails.
+- If the frame has not reported (`ready`) eight seconds after the page started, or
+  shortly after its own document loaded, the page shows a "blocked by security
+  configuration" notice in its place; a frame that reports later, on a slow connection,
+  takes the notice away again.
 
 ## Preview vs grading (DEC-0-06)
 
@@ -143,30 +181,47 @@ risk as core `mod_scorm` and any client-graded SCORM player; use a server-graded
 | 5 | Grade another user | Spoof a userid in the payload | The payload carries no userid; `ingest()` is always called with `$USER->id` (web `track.php:66`, WS `save_track.php:137`) | `track.php:66`; `classes/external/save_track.php:137` |
 | 6 | CSRF on the tracking endpoint | Cross-site POST to `track.php` | The session key is confirmed before any work. It is carried in the JSON body, not the query string, so access logs and proxies never record it (SEC-04) | `track.php:51`; `classes/local/tracking_endpoint.php` |
 | 7 | Unauthorised save | Unauthenticated / unprivileged POST | `require_login($course,…,$cm)` then `require_capability('mod/exelearning:savetrack')` (preview path needs `moodle/course:manageactivities`); WS adds `validate_context()` + same capability | `track.php:46,49-55`; `save_track.php:105-107` |
-| 8 | Malicious package navigates parent / spams modals | iDevice JS tries `top.location` / `alert()` | **Not enforceable.** The `sandbox` omits `allow-top-navigation` and `allow-modals`, but it also grants `allow-same-origin` next to `allow-scripts`, so package JS can reach `parent`/`top` (same origin, unsandboxed realm) and call `parent.alert()`, set `parent.location`, or rewrite the Moodle page. The omissions only stop the naive in-frame calls. Accepted residual risk; the real fix is a separate origin (RIE-001, see below) | `view.php:388-412`; rationale `research/analisis/notas/AN-008-iframe-vs-scorm-player.md:116-153` |
+| 8 | Malicious package reads or rewrites the Moodle page, navigates it or spams modals | iDevice JS tries `parent.document`, `top.location`, `alert()` | The frame's `sandbox` has no `allow-same-origin`: the package runs in an opaque origin, so `parent` and `top` are cross-origin windows it cannot read or script, and Moodle's cookies and storage are out of its reach. No `allow-top-navigation` and no `allow-modals` either. What it can do is post messages, and the two relays on the page take only the ones their contracts describe (DEC-80-01, DEC-80-03) | `player_iframe::sandbox_tokens()`; `js/scorm_bridge_relay.js` |
 | 9 | Status-only commit recorded as a real 0 | Mobile sends a status update with no score | `scoreraw` is nullable; omitting it skips `cmi.core.score.raw`, so `ingest()` no-ops instead of persisting a 0-score attempt (DEC-34-01 / B6) | `save_track.php:60-66,121-129`; no-op guard `classes/local/track.php:79-82` |
-| 10 | Package HTML opened top-level, outside the iframe | Learner (or a link inside the package) opens a `content/` file URL directly | **None at serve time.** `exelearning_pluginfile()` serves the `content` area to anyone with `mod/exelearning:view` as a same-origin document with no sandbox and no CSP (SVG inline too), so the iframe sandbox does not apply. Package JS then runs with the viewer's full Moodle session. Today's only control is **who can upload**: `mod/exelearning:addinstance` and `moodle/course:manageactivities` carry `RISK_XSS`, the same trust model as `mod_scorm`/`mod_resource`. The real fix is serving `content/` from a separate origin (RIE-001 / DEC-0-16) | `lib.php:522-580`; `db/access.php:38-46` |
+| 10 | Package file opened top-level, outside the iframe | Learner (or a link inside the package) opens a `content/` file URL directly | Every package file a browser can open as a document and run script in (HTML, XHTML, SVG, XML) is sent with a `Content-Security-Policy` whose `sandbox` directive gives the document the same opaque origin it has in the frame, through `pluginfile.php` and `tokenpluginfile.php` alike: its script runs without the viewer's Moodle session. **Residual:** the file key in the URL, below | `player_iframe::content_headers()`; `exelearning_pluginfile()` in `lib.php` |
 
 ### Residual risk
 
-The iframe carries both `allow-scripts` and `allow-same-origin`, which Chrome flags as
-escapable. This is accepted **knowingly**: the SCORM bridge is 100% same-origin (the
-parent reads `iframe.contentDocument` for the objectid map, the child walks
-`window.parent.API`), so removing `allow-same-origin` would break tracking. The same
-flag means the sandbox does not contain a hostile package (threat 8), and a `content/`
-file opened top-level has no sandbox at all (threat 10); until RIE-001 lands, the upload capability
-is the boundary. Cross-component XSS hardening
-(dedicated origin / `Permissions-Policy` / CSP, dropping
-`allow-popups-to-escape-sandbox`) is roadmapped as **RIE-001** / **DEC-0-16** — see
-`research/analisis/notas/AN-008-iframe-vs-scorm-player.md:124-153`.
+The package frame carries `allow-scripts` without `allow-same-origin`, so a hostile package
+is contained (threat 8), and a package document opened by its own URL is sandboxed by its
+response header (threat 10). What is left:
 
-The sandbox also grants `allow-downloads`. Without it the browser silently drops
-every download the frame starts: `<a download>` links and the download-source-file
-iDevice's "Download .elpx" button, which rebuilds the package in the browser
-(exelearning/exelearning#2488). It adds nothing to threat 8, because same-origin package
-script can already start a download through the parent. Any future CSP for the
-`content` area (DEC-0-16 M3) must also allow `worker-src 'self' blob:`. Otherwise that
-button's fflate compression cannot start its workers, and in packages exported before
+- **The file key.** An opaque frame sends no cookies, so its files are served through
+  `tokenpluginfile.php` with the viewer's `core_files` key in the URL. That key is not
+  tied to the activity: with it, script in the package can fetch any file its viewer may
+  read through `tokenpluginfile.php`, which answers every origin
+  (`Access-Control-Allow-Origin: *`). The content security policy narrows the ways the
+  key can leave the page (the strict profile loads nothing from other hosts), but the
+  frame can still navigate itself or open a pop-up, so the key has to be taken as known
+  to the package. Who may upload a package (`mod/exelearning:addinstance`,
+  `moodle/course:manageactivities`, both `RISK_XSS`) is still the boundary for this.
+- **The key's limits reach the learner.** It is bound to the IP address the page was
+  loaded from and expires between one and two hours later: a learner whose address
+  changes, or who leaves the activity open for longer, loses the package's files (images,
+  further pages) until the Moodle page is reloaded. A guest, and a visitor who is not
+  logged in on a front-page activity, has no key at all and sees the "blocked" notice.
+- **The score** is what the learner's browser says it is (threat 1).
+
+A token of the plugin's own, good for one activity and one viewer, on an endpoint of the
+plugin, would remove the first two.
+
+The sandbox also grants `allow-downloads`, in both iframe modes
+(`player_iframe::sandbox_tokens()`) and in the CSP `sandbox` directive sent with every
+package document (`player_iframe::content_security_policy()`) and editor preview document
+(`preview\serving::csp_header()`); a CSP sandbox applies to the document itself, so it
+must allow downloads too. Without it the browser silently drops every download the frame
+starts: `<a download>` links and the download-source-file iDevice's "Download .elpx"
+button, which rebuilds the package in the browser (exelearning/exelearning#2488). The
+token is acceptable in the opaque-origin (secure) frame: it only hands a file to the
+browser's download UI, gives the package no access to the parent page or to Moodle's
+cookies and storage, and browsers still gate a sandboxed frame's downloads on user
+activation. Both CSPs also allow `worker-src 'self' blob:`. Otherwise that button's
+fflate compression cannot start its workers, and in packages exported before
 exelearning/exelearning#2489 it hangs at "Processing... 100%".
 
 ## What is, and is not, tech debt

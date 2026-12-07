@@ -400,15 +400,27 @@
      *   - cmid, trackurl, session: identity and endpoint.
      *   - getScoringDocument(): returns the iframe content document (default: reads
      *     #exelearningobject) for objectid resolution.
+     *   - transport(data, sync): optional sink for the buffered scores. When provided
+     *     it REPLACES the direct XHR (secure mode: js/scorm_bridge_shim.js posts the
+     *     data to the Moodle parent, which owns the authenticated request). It gets
+     *     {cmi, itemscores} and a sync flag, and returns false to signal failure
+     *     (keeps the buffer dirty for retry). When absent, the XHR path below runs
+     *     (legacy same-origin mode and the unit tests).
      *   - xhrFactory(): returns an XMLHttpRequest-like object (default: real XHR).
      *   - setTimeout / clearTimeout: timer functions (default: globals).
      *   - bindUnload: wire a beforeunload synchronous flush (default: true in a browser).
      *   - awaitInteraction: hold every commit until the learner has interacted with an
      *     iDevice (default: true; see noteInteraction()).
+     *   - keep(state): called with the state of the attempt each time it changes, for
+     *     whoever has to hand it to another tracker.
+     *   - state: what the tracker of the package page before this one gave to keep(),
+     *     when each page has its own (secure mode: js/scorm_bridge_shim.js). The
+     *     attempt goes on from it, as it does when one tracker serves every page.
      *
      * @param {Object} config
-     * @returns {{api: Object, destroy: Function, noteInteraction: Function}} api is window.API;
-     *          destroy clears the timer; noteInteraction records a learner interaction.
+     * @returns {{api: Object, destroy: Function, noteInteraction: Function}}
+     *          api is window.API; destroy clears the timer; noteInteraction records a
+     *          learner interaction.
      */
     function createScormApi(config) {
         config = config || {};
@@ -420,6 +432,8 @@
         var setTimeoutFn = config.setTimeout || (typeof setTimeout !== 'undefined' ? setTimeout : null);
         var clearTimeoutFn = config.clearTimeout || (typeof clearTimeout !== 'undefined' ? clearTimeout : null);
         var xhrFactory = config.xhrFactory || function () { return new XMLHttpRequest(); };
+        var transport = config.transport || null;
+        var keep = config.keep || function () {};
         var getScoringDocument = config.getScoringDocument || function () {
             var fr = (typeof document !== 'undefined') && document.getElementById('exelearningobject');
             return fr && fr.contentDocument;
@@ -427,17 +441,18 @@
         var bindUnload = config.bindUnload !== false;
         var awaitInteraction = config.awaitInteraction !== false;
 
-        var errCode = '0', cmi = {}, dirty = false, autoTimer = null;
+        var kept = config.state || {};
+        var errCode = '0', cmi = kept.cmi || {}, dirty = !!kept.dirty, autoTimer = null;
         // Everything banked so far from cmi.suspend_data, keyed by objectid (both
         // payload formats converge on it; see captureItemScores).
-        var prevSuspend = {};
-        var itemScores = {};    // objectid => { scorepct, weighted, title }.
+        var prevSuspend = kept.prevSuspend || {};
+        var itemScores = kept.itemScores || {};    // objectid => { scorepct, weighted, title }.
         // The package's runtime seeds every gradable iDevice with a score of 0 as soon
         // as a page loads, and those writes are byte-identical to a real answer worth 0
         // (exelearning issue 2458). So the attempt starts only when a score is written
         // after the learner has interacted with an iDevice; until then nothing is sent,
         // and merely opening or reviewing the activity records no attempt.
-        var started = !awaitInteraction;
+        var started = !awaitInteraction || !!kept.started;
         // The package page (document) the learner last interacted with. Each page
         // seeds its own iDevices on load, so only an interaction on the page whose
         // score is being written can start the attempt.
@@ -452,8 +467,8 @@
         // (exelearning issue 2481) and only those get a per-iDevice result. answered
         // holds the iDevices a score write was attributed to; seeds holds each
         // iDevice's score when first captured, so a changed score counts too.
-        var answered = {};
-        var seeds = {};
+        var answered = kept.answered || {};
+        var seeds = kept.seeds || {};
 
         // Record a learner interaction when it happened inside an iDevice. Navigation
         // and clicks elsewhere in the package do not answer anything.
@@ -519,11 +534,25 @@
             // Before the attempt starts there is nothing to persist: report success and
             // keep the values buffered for the first real commit.
             if (!dirty || !started) { return true; }
-            var snapshot = JSON.stringify(cmi);
             // Without interaction gating there is no attribution to report: omitting
             // answered keeps the server recording every scored iDevice.
-            var payload = buildPayload(cmid, session, cmi, itemScores, sesskey,
-                awaitInteraction ? answeredIds() : undefined);
+            var answeredList = awaitInteraction ? answeredIds() : undefined;
+            // Bridge transport (secure mode): hand the buffered CMI + per-iDevice
+            // scores to the injected sink instead of doing the XHR here. The sink
+            // (js/scorm_bridge_shim.js) posts them to the Moodle parent, which owns
+            // the authenticated track.php request, retry and the pagehide beacon.
+            // The parent carries its own sesskey, so none travels with the message.
+            // Fire-and-forget: clear dirty once the message leaves; a thrown/false
+            // result keeps it dirty so the next autocommit re-sends it.
+            if (transport) {
+                try {
+                    var accepted = transport({ cmi: cmi, itemscores: itemScores, answered: answeredList }, sync === true);
+                    if (accepted !== false) { dirty = false; keep(attemptState()); return true; }
+                    return false;
+                } catch (te) { errCode = '101'; return false; }
+            }
+            // Direct transport: the sesskey travels in the POST body, not the URL.
+            var payload = buildPayload(cmid, session, cmi, itemScores, sesskey, answeredList);
             try {
                 var xhr = xhrFactory();
                 // Synchronous in LMSFinish (student closes the tab); async otherwise.
@@ -540,6 +569,9 @@
                 // and only if no newer value was buffered meanwhile. On failure dirty
                 // stays set so the next autocommit / beforeunload re-sends it (a failed
                 // autocommit must never silently drop a grade write to the gradebook).
+                // Snapshot the buffer here (this path only) — captured synchronously
+                // before xhr.send() below, so the onload comparison value is unchanged.
+                var snapshot = JSON.stringify(cmi);
                 xhr.onload = function () {
                     if (xhr.status >= 200 && xhr.status < 300
                             && JSON.stringify(cmi) === snapshot) {
@@ -600,6 +632,7 @@
                 if (k !== 'cmi.suspend_data' && SCORE_KEYS.indexOf(k) !== -1) {
                     schedule();
                 }
+                keep(attemptState());
                 return 'true';
             },
             LMSGetLastError: function () { return errCode; },
@@ -610,6 +643,17 @@
         function destroy() {
             if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
         }
+
+        // Everything the attempt needs to go on in another tracker (config.keep, config.state).
+        function attemptState() {
+            return {
+                cmi: cmi, prevSuspend: prevSuspend, itemScores: itemScores,
+                started: started, answered: answered, seeds: seeds, dirty: dirty
+            };
+        }
+
+        // What the tracker before this one had not sent yet goes out from here.
+        if (dirty) { schedule(); }
 
         // Persist when the tab is closed (synchronous).
         if (bindUnload && typeof window !== 'undefined' && window.addEventListener) {
