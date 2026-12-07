@@ -139,10 +139,13 @@ Rules and limits:
   not.** `mod_exescorm` kept the grade of the last completed or passed attempt until
   another one was completed. In the new activity the grade follows a new attempt from
   its first answer, so it can go down while that attempt is in progress.
-- The history is kept only when it gives **exactly** the copied grade, to the five
-  decimals an attempt and the gradebook hold. A history that gives 49.99667 where the
-  copied grade is 50 is not kept: the first recalculation would publish 49.99667, on
-  the other side of a grade to pass of 50.
+- The history is kept only when recalculating from it gives the copied grade as
+  exactly as one attempt worth that grade would. There is no tolerance: a history that
+  gives 49.99667 where the copied grade is 50 is not kept, because the first
+  recalculation would publish 49.99667, on the other side of a grade to pass of 50.
+  An attempt holds its score as a fraction with five decimals, so a grade out of 100
+  is recalculated to three: a copied 33.33333 becomes 33.333 at the first
+  recalculation, with the history or without it.
 - The new activity is hidden while it is migrated and is shown, if the original is,
   once its content, grades and attempts are in place. Learners cannot answer in it
   meanwhile. Anyone who can see hidden activities and answers in it during the

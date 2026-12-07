@@ -62,11 +62,12 @@ intento global (`itemnumber` 0) por cada intento SCORM:
 Reglas:
 
 - **La nota copiada manda y no cambia nunca.** El historial de un alumno se migra sólo
-  si, calculado con el método de la actividad nueva, da la nota que se copió, con los
-  cinco decimales con que un intento y el libro de calificaciones guardan una puntuación.
-  No hay tolerancia: se compara con lo que daría el intento único con la nota copiada, y
-  el historial se queda sólo si no se aleja más de la nota que él. Si no, sus intentos
-  SCORM se quedan en el origen.
+  si, calculado con el método de la actividad nueva, da la nota que se copió. No hay
+  tolerancia: se compara con lo que daría el intento único con la nota copiada, y el
+  historial se queda sólo si no se aleja más de la nota que él. Un intento guarda su
+  puntuación como fracción con cinco decimales, así que una nota sobre 100 se recalcula
+  con tres: una nota copiada de 33,33333 pasa a 33,333 en el primer recálculo, con
+  historial o sin él. Si no, sus intentos SCORM se quedan en el origen.
 - **Una nota copiada siempre tiene un intento detrás.** Al alumno cuyo historial no se
   migra se le crea un único intento de partida: el número 1, con la nota copiada, con
   la fecha en que se copió y sin token. Nada dice cómo terminó, así que su estado es
