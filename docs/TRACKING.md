@@ -135,12 +135,16 @@ never read or write it.
   resource, an iDevice template), which would reopen without the package menu. The
   next visit opens the iframe on that page, also when the activity is not graded. A gradebook
   deep link (`idevice` parameter) still lands on the front page, and a page removed
-  by a package update falls back to it.
+  by a package update falls back to it. The tracker is told the page the server
+  remembers, so it reports the page a visit opens on when that is another one, and it
+  sends a position the server did not take again while the learner stays on the page.
 - **The unfinished attempt.** Inside the ingest lock, `track::ingest()` saves what
   the attempt left behind: the last `cmi.suspend_data` and the attempt's results by
   objectid. `resume::open_attempt()` offers them to the next visit while the attempt
-  is the learner's latest, is **not finished**, and the package is still the
-  revision the state was recorded on. An attempt is finished when its
+  is the learner's latest, is **not finished**, and the activity still serves the
+  package the state was produced on. The package is named by the content hash of its
+  stored file, not by the activity's revision, which also moves when the settings are
+  saved again or the runtime is refreshed with the same package. An attempt is finished when its
   status is final (`passed`, `failed`, `completed`) **and** every non-deleted
   gradable iDevice has a row in it. Both are needed because the package decides its
   status from the pages opened so far, so a multi-page package reports a final
@@ -159,15 +163,24 @@ answered again only when its score changes. The map is also what makes a legacy
 payload safe to hand back: it names page-local slots, and the map says which iDevice
 owns each entry. An attempt whose results are not known by objectid is not resumed.
 Neither is one whose package was replaced or edited since: those slots may belong to
-other iDevices in the new revision, so that visit starts a new attempt.
+other iDevices in the new package, so that visit starts a new attempt. Every commit
+names the package its viewer runs, and the state it leaves is stored under that name:
+a viewer left open while the package is replaced cannot make the attempt resumable
+on the new one.
 
 Sharing the token means two viewers can be open on the same attempt, each started
 with the results known when it loaded. `resume::with_held_scores()` therefore adds
 to every commit the results the attempt already holds: the commit's own value stands
 for an iDevice answered in its visit, the held one for any other. Without it the
 viewer that loaded first would drop from the overall score what the other recorded
-since. A commit from a viewer left open on an earlier attempt does not replace the
-latest attempt's state. Storing the state is an extra: if it fails, the commit is
+since. A viewer names every iDevice answered in it with each commit, so one left open
+sends its earlier answers again: each answer travels with the time it was given
+(`answeredat`, the browser's clock), and the held result stands when it is the later
+one. Neither viewer's `cmi.suspend_data` knows what the other recorded, so the
+payload stored can be behind the results. The tracker therefore ignores, for a
+result the server holds, whatever the package writes before the learner touches the
+page: that is the package restoring its payload, not an answer. A commit from a
+viewer left open on an earlier attempt does not replace the latest attempt's state. Storing the state is an extra: if it fails, the commit is
 recorded and graded as usual and a developer notice says why the attempt will not
 be continued.
 
@@ -175,11 +188,13 @@ The learner sees a notice ("You are continuing attempt N") because the package d
 its activities unanswered again: iDevices do not redraw earlier answers, only the
 results are kept. While attempts remain, the notice links to **Start a new
 attempt**, a sesskey-protected action that drops the stored state (the attempt and
-its results stay) and redirects to the clean viewer URL. The action itself refuses
+its results stay), remembers the attempt as given up, so a viewer still open on it
+cannot make it resumable again, and redirects to the clean viewer URL. The action itself refuses
 a learner with no attempts left, who could not start another.
 
 Deleting an attempt needs no cleanup here: the stored state is checked against
-`exelearning_attempt` every time it is read. The row is user data and follows the
+`exelearning_attempt` every time it is read, and a commit that starts an attempt
+takes nothing from it (the number of a deleted attempt is given out again). The row is user data and follows the
 attempts through privacy export/deletion, backup/restore, course reset and instance
 deletion ([PRIVACY_BACKUP_FILES](PRIVACY_BACKUP_FILES.md)).
 

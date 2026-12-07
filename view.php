@@ -199,9 +199,8 @@ if (!$mainfile) {
     // The package page they last opened. A deep link from the gradebook names an iDevice
     // instead and lands on the front page (see below).
     $ideviceid = optional_param('idevice', '', PARAM_RAW_TRIMMED);
-    $startpage = ($resumes && $ideviceid === '')
-            ? \mod_exelearning\local\resume::location($exelearning, $context, (int) $USER->id) : null;
-    $startpage = $startpage ?? 'index.html';
+    $storedpage = $resumes ? \mod_exelearning\local\resume::location($exelearning, $context, (int) $USER->id) : null;
+    $startpage = ($ideviceid === '' ? $storedpage : null) ?? 'index.html';
     $startdir = dirname($startpage);
     $iframeurl = moodle_url::make_pluginfile_url(
         $context->id,
@@ -397,7 +396,10 @@ if (!$mainfile) {
                 '/',
                 ''
             )->out(false),
-            'location' => $startpage,
+            // The page the server remembers, which is not always the one this visit opens
+            // on: the tracker reports every page that is not this one.
+            'location' => $storedpage ?? 'index.html',
+            'package'  => \mod_exelearning\local\resume::package_hash($exelearning),
         ] + ($openattempt ? ['cmi' => $openattempt->cmi, 'itemscores' => $openattempt->itemscores] : []);
     }
 

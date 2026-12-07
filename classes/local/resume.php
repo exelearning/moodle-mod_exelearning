@@ -39,9 +39,9 @@ namespace mod_exelearning\local;
  *    another.
  *
  * Everything here is validated against data the server owns before it is used: the page
- * must be one of the package's, the package must be the revision the state was recorded
- * on, and the attempt must still exist, be the learner's latest and be unfinished.
- * Nothing has to be cleaned up when an attempt is deleted or the package is replaced.
+ * must be one of the package's, the package must be the one the state was produced on,
+ * and the attempt must still exist, be the learner's latest and be unfinished. Nothing
+ * has to be cleaned up when an attempt is deleted or the package is replaced.
  */
 final class resume {
     /**
@@ -120,7 +120,8 @@ final class resume {
      * @param string $status The attempt's overall status after the commit just recorded.
      * @param string $suspenddata The cmi.suspend_data of that commit.
      * @param array $itemscores The attempt's results, objectid => {scorepct, weighted,
-     *        title}, already limited to the activity's own iDevices.
+     *        title[, at]}, already limited to the activity's own iDevices.
+     * @param string $packagehash The package the commit's viewer runs (see package_hash()).
      * @return void
      */
     public static function save_state(
@@ -129,7 +130,8 @@ final class resume {
         int $attempt,
         string $status,
         string $suspenddata,
-        array $itemscores
+        array $itemscores,
+        string $packagehash
     ): void {
         global $DB;
 
@@ -139,15 +141,21 @@ final class resume {
         if ($attempt < (int) $DB->get_field('exelearning_attempt', 'MAX(attempt)', $key)) {
             return;
         }
+        // So can a viewer left open on an attempt the learner gave up (see
+        // forget_attempt()): they asked for a new one, and this one stays given up.
+        if ((int) $DB->get_field('exelearning_resume', 'attempt', $key) === -$attempt) {
+            return;
+        }
         $held = [];
         foreach ($itemscores as $objectid => $info) {
             if (is_array($info)) {
-                // The exact shape and types the tracker compares its own captures with.
+                // The exact shape and types the tracker compares its own captures with,
+                // and when the result was given, for with_held_scores().
                 $held[(string) $objectid] = [
                     'scorepct' => (float) ($info['scorepct'] ?? 0),
                     'weighted' => (float) ($info['weighted'] ?? 0),
                     'title'    => is_scalar($info['title'] ?? '') ? (string) ($info['title'] ?? '') : '',
-                ];
+                ] + (is_numeric($info['at'] ?? null) ? ['at' => (int) $info['at']] : []);
             }
         }
         $results = ($held !== []) ? json_encode($held) : false;
@@ -158,7 +166,7 @@ final class resume {
                 && !self::is_finished($exe, $userid, $attempt, $status);
         self::save((int) $exe->id, $userid, [
             'attempt'     => $attempt,
-            'revision'    => (int) $exe->revision,
+            'packagehash' => $packagehash,
             'suspenddata' => $resumable ? $suspenddata : null,
             'itemscores'  => $results,
         ]);
@@ -176,12 +184,17 @@ final class resume {
      * iDevice the held result is the newer one: the commit can only carry what its
      * viewer was started with, or the 0 an unanswered iDevice seeds itself with.
      *
+     * A viewer names every iDevice answered in it with each commit, so one left open
+     * sends its earlier answers again. The held result stands for those too when it was
+     * given later (`at`, the time of each answer on the browser's clock).
+     *
      * @param \stdClass $exe The exelearning instance record.
      * @param int $userid The learner.
-     * @param int $attempt The attempt the commit writes to.
+     * @param int $attempt The attempt the commit writes to, which already has results.
      * @param array $itemscores The commit's results by objectid.
      * @param array|null $answered The iDevices answered in the commit's visit, keyed by
      *        objectid, or null when the client does not say.
+     * @param string $packagehash The package the commit's viewer runs (see package_hash()).
      * @return array The results the attempt's overall score is recomputed from.
      */
     public static function with_held_scores(
@@ -189,7 +202,8 @@ final class resume {
         int $userid,
         int $attempt,
         array $itemscores,
-        ?array $answered
+        ?array $answered,
+        string $packagehash
     ): array {
         global $DB;
         if ($itemscores === []) {
@@ -198,18 +212,37 @@ final class resume {
         $stored = $DB->get_record(
             'exelearning_resume',
             ['exelearningid' => $exe->id, 'userid' => $userid],
-            'attempt, revision, itemscores'
+            'attempt, packagehash, itemscores'
         );
-        if (!$stored || (int) $stored->attempt !== $attempt || (int) $stored->revision !== (int) $exe->revision) {
+        if (!$stored || (int) $stored->attempt !== $attempt || (string) $stored->packagehash !== $packagehash) {
             return $itemscores;
         }
         $held = json_decode((string) $stored->itemscores, true);
         foreach (is_array($held) ? $held : [] as $objectid => $info) {
-            if (!array_key_exists($objectid, $itemscores) || ($answered !== null && !isset($answered[$objectid]))) {
+            $mine = $itemscores[$objectid] ?? null;
+            $answeredhere = is_array($mine) && ($answered === null || isset($answered[$objectid]));
+            $earlier = $answeredhere && isset($mine['at'], $info['at']) && $mine['at'] < $info['at'];
+            if (!$answeredhere || $earlier) {
                 $itemscores[$objectid] = $info;
             }
         }
         return $itemscores;
+    }
+
+    /**
+     * Names the package an activity serves: the content hash of its stored file.
+     *
+     * The state of an attempt belongs to the package it was produced on. The activity's
+     * revision does not say which one that is: it also moves when the settings are
+     * saved again or the runtime is refreshed, with the same package.
+     *
+     * @param \stdClass $exe The exelearning instance record.
+     * @return string 40 hexadecimal characters, or '' when no package is stored.
+     */
+    public static function package_hash(\stdClass $exe): string {
+        $cm = get_coursemodule_from_instance('exelearning', $exe->id);
+        $package = $cm ? package_manager::get_stored_package(\context_module::instance($cm->id)->id) : null;
+        return $package ? $package->get_contenthash() : '';
     }
 
     /**
@@ -233,15 +266,20 @@ final class resume {
      * Refused once the learner has used every attempt allowed: no other could be
      * started, so the unfinished one would be lost to them.
      *
+     * The attempt given up is remembered, as a negative number: a viewer still open on
+     * it can go on committing, and save_state() must not make it resumable again.
+     *
      * @param \stdClass $exe The exelearning instance record.
      * @param int $userid The learner.
      * @return bool Whether the attempt was given up.
      */
     public static function forget_attempt(\stdClass $exe, int $userid): bool {
+        global $DB;
         if (!self::can_start_new_attempt($exe, $userid)) {
             return false;
         }
-        self::save((int) $exe->id, $userid, ['attempt' => 0, 'suspenddata' => null, 'itemscores' => null]);
+        $attempt = (int) $DB->get_field('exelearning_resume', 'attempt', ['exelearningid' => $exe->id, 'userid' => $userid]);
+        self::save((int) $exe->id, $userid, ['attempt' => -abs($attempt), 'suspenddata' => null, 'itemscores' => null]);
         return true;
     }
 
@@ -277,9 +315,9 @@ final class resume {
         if (!$stored || (string) $stored->suspenddata === '' || !is_array($itemscores) || $itemscores === []) {
             return null;
         }
-        // The state describes the package it was recorded on. A legacy payload names
-        // page-local slots: on a changed package they can belong to other iDevices.
-        if ((int) $stored->revision !== (int) $exe->revision) {
+        // The state describes the package it was produced on. A legacy payload names
+        // page-local slots: on another package they can belong to other iDevices.
+        if ((string) $stored->packagehash === '' || (string) $stored->packagehash !== self::package_hash($exe)) {
             return null;
         }
         $latest = (int) $DB->get_field('exelearning_attempt', 'MAX(attempt)', $key);

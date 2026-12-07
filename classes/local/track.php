@@ -72,7 +72,7 @@ class track {
      * @param \stdClass $cm        The course_module record (for completion).
      * @param int       $userid    The grading user.
      * @param array     $payload   Decoded payload: {cmi:{...}, session?:string, itemscores?:array,
-     *                             answered?:array}.
+     *                             answered?:array, answeredat?:array, package?:string}.
      * @param bool      $ispreview When true, acknowledge the score without grading (DEC-0-06).
      * @return array Result map: always has 'ok'. May add noop|mode|error|attempt|rawscore|status|peritem.
      */
@@ -171,6 +171,16 @@ class track {
         // The iDevices the learner answered during this visit, or null when the client
         // does not say (exelearning issue 2481, see answered_objectids()).
         $answered = self::answered_objectids($exe, $payload);
+        // When each of them got its result in the committing viewer (DEC-193-01).
+        foreach (self::answered_times($payload) as $objectid => $at) {
+            if (is_array($itemscores[$objectid] ?? null)) {
+                $itemscores[$objectid]['at'] = $at;
+            }
+        }
+        // The package that viewer runs. It can have been replaced since the page loaded,
+        // and what the commit leaves to continue the attempt belongs to that package.
+        $packagehash = (is_string($payload['package'] ?? null) && preg_match('/^[0-9a-f]{40}$/', $payload['package']))
+                ? $payload['package'] : resume::package_hash($exe);
 
         $grademethod = (int) ($exe->grademethod ?? attempts::GRADE_HIGHEST);
         $grademodel = (int) ($exe->grademodel ?? EXELEARNING_GRADEMODEL_PERITEM);
@@ -238,7 +248,11 @@ class track {
 
             // A continued attempt can be open in two viewers at once (DEC-193-01): the
             // results it already holds count too, not only those this commit brings.
-            $itemscores = resume::with_held_scores($exe, $userid, $attempt, $itemscores, $answered);
+            // An attempt this commit starts holds none: the number of a deleted attempt
+            // is given out again, and what that one left behind is not this one's.
+            if ($attemptexisted) {
+                $itemscores = resume::with_held_scores($exe, $userid, $attempt, $itemscores, $answered, $packagehash);
+            }
 
             // 1) Attempts + aggregated grade per iDevice (itemnumber > 0). When the
             // client names the answered iDevices, only those get a row, whatever the
@@ -338,7 +352,8 @@ class track {
                     $attempt,
                     $overallstatus,
                     is_string($suspend) ? $suspend : '',
-                    $itemscores
+                    $itemscores,
+                    $packagehash
                 );
             } catch (\Throwable $e) {
                 debugging(
@@ -741,6 +756,25 @@ class track {
             }
         }
         return $set;
+    }
+
+    /**
+     * Reads from the payload when each answered iDevice got its result.
+     *
+     * A viewer names every iDevice answered in it with each commit, so one left open
+     * sends its earlier answers again. The time of each answer, on the browser's clock,
+     * lets a later one recorded by another viewer on the attempt stand (DEC-193-01).
+     * Client input: a malformed or oversized map says nothing.
+     *
+     * @param array $payload Decoded payload.
+     * @return array objectid => time in milliseconds.
+     */
+    private static function answered_times(array $payload): array {
+        $times = $payload['answeredat'] ?? null;
+        if (!is_array($times) || count($times) > self::MAX_CLIENT_ITEMS) {
+            return [];
+        }
+        return array_map('intval', array_filter($times, 'is_numeric'));
     }
 
     /**

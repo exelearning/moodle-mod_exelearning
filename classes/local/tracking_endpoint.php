@@ -71,7 +71,8 @@ final class tracking_endpoint {
      * @param array $resume What the visit resumes (DEC-193-01): `cmi` and `itemscores`
      *        (CMI values and results by objectid of the attempt it continues),
      *        `contentbase` and `location` (URL the package is served from and the package
-     *        page it opens on). Empty when it resumes nothing.
+     *        page the server remembers), `package` (the package served, named by its
+     *        content hash). Empty when it resumes nothing.
      * @return array Config, JSON-encoded by the caller into the page.
      */
     public static function scorm_config(int $cmid, string $mode, string $session, array $resume = []): array {
