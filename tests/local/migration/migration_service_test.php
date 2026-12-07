@@ -196,6 +196,8 @@ final class migration_service_test extends advanced_testcase {
 
         $this->assertSame(migration_result::STATUS_MIGRATED, $first->status);
         $this->assertNotEmpty($first->targetcmid);
+        // Hidden while it was migrated, it ends up shown as its source is.
+        $this->assertSame(1, (int) $DB->get_field('course_modules', 'visible', ['id' => $first->targetcmid]));
         $row = $DB->get_record('exelearning_migration', [
             'sourcecomponent' => 'mod_exeweb', 'sourcecmid' => $standincm->id,
         ], '*', MUST_EXIST);

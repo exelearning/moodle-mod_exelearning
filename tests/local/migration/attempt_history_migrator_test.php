@@ -208,18 +208,59 @@ final class attempt_history_migrator_test extends advanced_testcase {
     }
 
     /**
-     * The grading methods of the source: three scored attempts and the final grade
-     * mod_exescorm publishes for each "Attempts grading" setting.
+     * The grading methods of the source: three scored attempts (40, 90 and 80) and the
+     * final grade mod_exescorm publishes for each "Attempts grading" setting. Their
+     * average is a whole number, which mod_exescorm publishes as it is.
      *
      * @return array[]
      */
     public static function grading_methods(): array {
         return [
             'highest attempt' => [attempts::GRADE_HIGHEST, 90.0],
-            'average of attempts' => [attempts::GRADE_AVERAGE, 200 / 3],
+            'average of attempts' => [attempts::GRADE_AVERAGE, 70.0],
             'first attempt' => [attempts::GRADE_FIRST, 40.0],
-            'last attempt' => [attempts::GRADE_LAST, 70.0],
+            'last attempt' => [attempts::GRADE_LAST, 80.0],
         ];
+    }
+
+    /**
+     * mod_exescorm publishes an average rounded to a whole number. The attempts then
+     * give another grade, however close: recalculating from them would move it, here
+     * from the 50 that passes to 49.99667. The grade is kept as one attempt instead.
+     */
+    public function test_average_the_source_rounded_is_kept_as_one_attempt_however_close(): void {
+        global $DB;
+        $student = $this->create_source();
+        foreach ([1 => '33.33', 2 => '33.33', 3 => '83.33'] as $attempt => $score) {
+            $this->track((int) $student->id, $attempt, $score, 'completed', 1000 * $attempt);
+        }
+        $this->source_grades([$student->id => 50.0]);
+
+        [$target, $migrated] = $this->migrate(['whatgrade' => attempts::GRADE_AVERAGE]);
+
+        $this->assertSame(0, $migrated);
+        $rows = $DB->get_records('exelearning_attempt', ['exelearningid' => $target->id, 'userid' => $student->id]);
+        $this->assertCount(1, $rows);
+        $this->assertEqualsWithDelta(50.0, (float) reset($rows)->rawscore, 0.000001);
+        exelearning_update_grades($target, 0);
+        $this->assertEqualsWithDelta(50.0, $this->target_grade($target, (int) $student->id), 0.000001);
+    }
+
+    /**
+     * An attempt holds its score with five decimals, and so does the gradebook. A
+     * history that gives the copied grade as exactly as an attempt can hold it is kept:
+     * the one attempt that would replace it could not be closer.
+     */
+    public function test_history_is_kept_when_no_attempt_could_hold_the_grade_closer(): void {
+        $student = $this->create_source();
+        $this->track((int) $student->id, 1, '33.3333333', 'completed');
+        $this->source_grades([$student->id => 33.33333]);
+
+        [$target, $migrated] = $this->migrate();
+
+        $this->assertSame(1, $migrated);
+        exelearning_update_grades($target, 0);
+        $this->assertEqualsWithDelta(33.333, $this->target_grade($target, (int) $student->id), 0.000001);
     }
 
     /**
@@ -233,7 +274,7 @@ final class attempt_history_migrator_test extends advanced_testcase {
      */
     public function test_gradebook_is_the_same_before_and_after(int $whatgrade, float $finalgrade): void {
         $student = $this->create_source();
-        foreach ([1 => '40', 2 => '90', 3 => '70'] as $attempt => $score) {
+        foreach ([1 => '40', 2 => '90', 3 => '80'] as $attempt => $score) {
             $this->track((int) $student->id, $attempt, $score, 'completed', 1000 * $attempt);
         }
         $this->source_grades([$student->id => $finalgrade]);

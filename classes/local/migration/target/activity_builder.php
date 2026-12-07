@@ -29,6 +29,8 @@ use mod_exelearning\local\attempts;
 /**
  * Creates an empty eXeLearning activity from a source row, preserving the source
  * course module's metadata (visibility, groups, availability, completion, intro).
+ * It is created hidden and shown as the source is by show_as_source(), which the
+ * caller runs when its content, grades and attempts are in place.
  *
  * Mirrors the add_moduleinfo() flow the activity form uses. The package is left empty;
  * the caller imports the content afterwards. The source idnumber is deliberately not
@@ -63,7 +65,9 @@ final class activity_builder {
             'module'              => $moduleid,
             'course'              => (int) $source->course,
             'section'             => (int) $source->sectionnum,
-            'visible'             => (int) $source->cmvisible,
+            // Hidden until the migration is done: a learner who answered in it meanwhile
+            // would take the attempt numbers of their own history (DEC-194-01).
+            'visible'             => 0,
             'visibleoncoursepage' => (int) $source->cmvisibleoncoursepage,
             'name'                => self::target_name((string) $source->name),
             'intro'               => (string) ($source->intro ?? ''),
@@ -116,6 +120,19 @@ final class activity_builder {
             'instance'  => $instance,
             'contextid' => (int) \context_module::instance($cm->id)->id,
         ];
+    }
+
+    /**
+     * Gives the target the visibility of its source, once it is ready to be opened.
+     *
+     * @param \stdClass $target What create_from_source() returned.
+     * @param \stdClass $source The row it was created from.
+     * @return void
+     */
+    public static function show_as_source(\stdClass $target, \stdClass $source): void {
+        if ((int) $source->cmvisible) {
+            set_coursemodule_visible((int) $target->cm->id, 1, (int) $source->cmvisibleoncoursepage);
+        }
     }
 
     /**

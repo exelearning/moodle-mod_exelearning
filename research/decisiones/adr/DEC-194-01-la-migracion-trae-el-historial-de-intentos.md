@@ -62,8 +62,11 @@ intento global (`itemnumber` 0) por cada intento SCORM:
 Reglas:
 
 - **La nota copiada manda y no cambia nunca.** El historial de un alumno se migra sólo
-  si, calculado con el método de la actividad nueva, da la nota que se copió (con una
-  tolerancia de 0,01). Si no, sus intentos SCORM se quedan en el origen.
+  si, calculado con el método de la actividad nueva, da la nota que se copió, con los
+  cinco decimales con que un intento y el libro de calificaciones guardan una puntuación.
+  No hay tolerancia: se compara con lo que daría el intento único con la nota copiada, y
+  el historial se queda sólo si no se aleja más de la nota que él. Si no, sus intentos
+  SCORM se quedan en el origen.
 - **Una nota copiada siempre tiene un intento detrás.** Al alumno cuyo historial no se
   migra se le crea un único intento de partida: el número 1, con la nota copiada, con
   la fecha en que se copió y sin token. Nada dice cómo terminó, así que su estado es
@@ -74,8 +77,10 @@ Reglas:
   cualquier otro caso cada alumno conserva su nota final como único intento.
 - Los intentos migrados no llevan token de sesión: nada puede escribir en ellos ni
   continuarlos ([[DEC-193-01]]). El siguiente intento del alumno se numera a continuación.
-- La actividad nueva se puede abrir mientras se migra. Un alumno que ya tiene intentos
-  en ella se deja como está: sus intentos SCORM ocuparían los mismos números.
+- La actividad nueva se crea oculta y se muestra, si el origen lo está, cuando ya tiene
+  contenido, notas e intentos. Así un alumno no puede responder en ella mientras se
+  migra. Quien pueda ver actividades ocultas y ya tenga intentos en ella se deja como
+  está: sus intentos SCORM ocuparían los mismos números.
 - La actividad de origen no se toca.
 
 ## Alternativas descartadas
@@ -91,6 +96,14 @@ Reglas:
   completado o aprobado. Con tolerancia, esos alumnos tendrían historial, pero su nota
   cambiaría hasta medio punto en el siguiente recálculo sin que hayan hecho nada, y
   podría cruzar la nota de aprobado. Se prefiere que una migración no mueva ninguna nota.
+- **Una tolerancia pequeña (0,01) para absorber redondeos de coma flotante.** Fue la
+  primera versión. Dejaba pasar medias que mod_exescorm había redondeado a un entero
+  cercano: 49,99667 donde la nota copiada es 50. El primer recálculo publicaba 49,99667,
+  por debajo de una nota de aprobado de 50.
+- **Dejar visible la actividad mientras se migra.** Fue la primera versión. Un alumno
+  que respondía en ella en ese rato se quedaba con la nota copiada sin intentos que la
+  respaldaran, y si su envío caía justo antes de insertar el historial, la migración de
+  esa actividad fallaba y se borraba con su respuesta.
 - **Imitar esas dos reglas de mod_exescorm en el cálculo de la actividad nueva.** Sería
   cambiar cómo califica el plugin para todas las actividades por una peculiaridad del
   origen.

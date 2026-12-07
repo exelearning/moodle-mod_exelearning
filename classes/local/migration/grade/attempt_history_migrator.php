@@ -46,17 +46,20 @@ use mod_exelearning\local\attempts;
  *
  * The final grade already copied stays the reference: migrating the history never
  * changes a grade. A learner's history is migrated only when aggregating it the way the
- * target does gives that same grade. Otherwise their SCORM attempts are left behind and
- * the grade itself becomes the one attempt they start with: number 1, worth the copied
- * grade and dated when it was copied. Their next attempt is then graded together with
+ * target does gives that same grade, as exactly as an attempt can hold it. However
+ * close, another grade would replace the copied one at the next recalculation, and can
+ * leave it on the other side of the grade to pass. Otherwise their SCORM attempts are
+ * left behind and the grade itself becomes the one attempt they start with: number 1,
+ * worth the copied grade and dated when it was copied. Their next attempt is then graded together with
  * it, instead of replacing it. Nothing says how that attempt ended, so it is recorded as
  * incomplete, which never completes the activity. That happens with a grade overridden
  * or given in the gradebook, with an average mod_scorm rounded to a whole number, with a
  * "last attempt" mod_scorm took from the last completed or passed one, and with a source
  * whose attempts cannot be read as one score each.
  *
- * A learner who already has attempts in the target (they answered in it while it was
- * being migrated) is left as they are. The source is not touched and keeps everything.
+ * The target is hidden while it is migrated (see migration_service), so learners cannot
+ * answer in it meanwhile. Anyone who still has attempts in it by then is left as they
+ * are. The source is not touched and keeps everything.
  *
  * The source is addressed by frankenstyle, so the sibling plugin need not be installed.
  */
@@ -67,8 +70,8 @@ final class attempt_history_migrator {
     /** mod_scorm's "Learning objects" grading method: an attempt is worth its completed SCOs. */
     private const GRADESCOES = 0;
 
-    /** Largest difference, in grade points, between two grades that are the same grade. */
-    private const TOLERANCE = 0.01;
+    /** Decimals a score is stored with, in exelearning_attempt and in the gradebook. */
+    private const DECIMALS = 5;
 
     /**
      * Migrates the source activity's SCORM attempts to the target.
@@ -89,9 +92,11 @@ final class attempt_history_migrator {
             return 0;
         }
         $history = self::history($courseid, $sourcecomponent, $source, $target, $targetmax);
-        // The target can be opened while it is being migrated. A learner who has answered
-        // in it by now keeps the attempts they made there: their SCORM attempts would take
-        // the same numbers. Read just before the insert, to leave the narrowest window.
+        // The grade a recalculation publishes from attempts that aggregate to a scaled score.
+        $published = static fn(float $scaled): float => round($targetmax * $scaled, self::DECIMALS);
+        // The target is hidden while it is migrated, but not to everyone. Whoever has
+        // answered in it by now keeps the attempts they made there: their SCORM attempts
+        // would take the same numbers. Read just before the insert.
         $present = array_flip($DB->get_fieldset_select(
             'exelearning_attempt',
             'DISTINCT userid',
@@ -105,19 +110,23 @@ final class attempt_history_migrator {
                 continue;
             }
             $userrows = $history[$userid] ?? [];
-            // Keep the history only when it gives the grade that was copied.
+            $copiedgrade = (float) $grade->grade;
+            // The grade is what the learner starts with, as their one attempt...
+            $date = (int) ($grade->dategraded ?: time());
+            $onlygrade = self::attempt($target, $userid, 1, $copiedgrade, $targetmax, 'incomplete', $date, $date);
+            // ...unless their history gives that grade at least as exactly as that
+            // attempt does. With no tolerance: the nearest miss still moves the grade.
             $fromhistory = attempts::aggregate_values(
                 array_column($userrows, 'scaledscore'),
                 (int) ($target->grademethod ?? attempts::GRADE_HIGHEST)
             );
-            if ($fromhistory !== null && abs($targetmax * $fromhistory - (float) $grade->grade) <= self::TOLERANCE) {
+            $exact = abs($published($onlygrade->scaledscore) - $copiedgrade);
+            if ($fromhistory !== null && abs($published($fromhistory) - $copiedgrade) <= $exact) {
                 array_push($rows, ...$userrows);
                 $migrated += count($userrows);
                 continue;
             }
-            // Otherwise the grade is what the learner starts with, as their one attempt.
-            $date = (int) ($grade->dategraded ?: time());
-            $rows[] = self::attempt($target, $userid, 1, (float) $grade->grade, $targetmax, 'incomplete', $date, $date);
+            $rows[] = $onlygrade;
         }
         $DB->insert_records('exelearning_attempt', $rows);
         return $migrated;
@@ -259,7 +268,8 @@ final class attempt_history_migrator {
             'itemnumber'    => 0,
             'rawscore'      => $raw,
             'maxscore'      => $targetmax,
-            'scaledscore'   => $raw / $targetmax,
+            // As the column holds it, which is what a recalculation reads back.
+            'scaledscore'   => round($raw / $targetmax, self::DECIMALS),
             'status'        => $status,
             'gradable'      => 1,
             // No token: nothing can write to a migrated attempt or continue it.

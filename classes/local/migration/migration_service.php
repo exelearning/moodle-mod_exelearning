@@ -184,6 +184,8 @@ final class migration_service {
                     $target->instance
                 );
             }
+            // Everything is in place: learners can open it, if they could open the source.
+            activity_builder::show_as_source($target, $source);
             $now = time();
             $DB->insert_record('exelearning_migration', (object) [
                 'sourcecomponent' => $src->get_component(),

@@ -182,8 +182,9 @@ trait helper_trait {
             $dbman->create_table($table);
         }
         // The grading settings mod_exescorm's enumeration reads too. Added apart, so a
-        // fake table left by an earlier run of the suite gains them as well.
-        foreach (['grademethod', 'whatgrade'] as $name) {
+        // fake table left by an earlier run of the suite gains them as well. Only that
+        // module has them: any other table, a real one included, is left as it is.
+        foreach ($module === 'exescorm' ? ['grademethod', 'whatgrade'] : [] as $name) {
             $field = new \xmldb_field($name, XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
             if (!$dbman->field_exists($table, $field)) {
                 $dbman->add_field($table, $field);

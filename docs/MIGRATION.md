@@ -139,8 +139,15 @@ Rules and limits:
   not.** `mod_exescorm` kept the grade of the last completed or passed attempt until
   another one was completed. In the new activity the grade follows a new attempt from
   its first answer, so it can go down while that attempt is in progress.
-- A learner who answers in the new activity while it is being migrated keeps the
-  attempts they made there, and their SCORM attempts are not added.
+- The history is kept only when it gives **exactly** the copied grade, to the five
+  decimals an attempt and the gradebook hold. A history that gives 49.99667 where the
+  copied grade is 50 is not kept: the first recalculation would publish 49.99667, on
+  the other side of a grade to pass of 50.
+- The new activity is hidden while it is migrated and is shown, if the original is,
+  once its content, grades and attempts are in place. Learners cannot answer in it
+  meanwhile. Anyone who can see hidden activities and answers in it during the
+  migration keeps the attempts they made there, and their SCORM attempts are not
+  added.
 - An attempt that reported no score is not migrated. `mod_exescorm` does not count it
   either when it averages.
 - Only SCORM 1.2 tracking of packages with **one SCO**, which is what eXeLearning
