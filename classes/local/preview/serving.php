@@ -85,6 +85,9 @@ class serving {
         'zip' => 'application/zip',
     ];
 
+    /** Bytes of a file read and sent at a time. */
+    private const PIECE = 65536;
+
     /**
      * The sandbox-first preview CSP. Same shape as eXe core previewCspHeader()
      * (src/shared/security/previewSandbox.ts): a single line, directives joined by
@@ -188,26 +191,23 @@ class serving {
     }
 
     /**
-     * Normalize a requested relative path against a content-map root. Returns a
-     * safe, root-relative POSIX path, or null when the request escapes the root
-     * (traversal, encoded or literal), contains a NUL byte, or carries malformed
-     * percent-encoding. Byte-for-byte behaviour of core normalizeContentPath().
+     * Normalize a relative path against a content-map root. Returns a safe,
+     * root-relative POSIX path, or null when the path escapes the root, contains a
+     * NUL byte or is not UTF-8.
      *
-     * @param string $relpath
+     * Core's normalizeContentPath() takes the path of a URL, so it cuts the query
+     * and the fragment and decodes the rest. The two paths that arrive here are not
+     * that: the web server has decoded a request already ({@see self::request_path()})
+     * and the name of a ZIP entry was never encoded. In both, a percent sign, a hash
+     * and a question mark are characters of a file name; decoding them again would
+     * turn the name of one file into another, and refuse the archive that holds it.
+     *
+     * @param string $path A path already decoded.
      * @return string|null
      */
-    public static function normalize_content_path(string $relpath): ?string {
-        $path = explode('?', $relpath, 2)[0];
-        $path = explode('#', $path, 2)[0];
-        // JS decodeURIComponent throws on malformed percent-encoding; mirror that.
-        if (preg_match('/%(?![0-9A-Fa-f]{2})/', $path)) {
-            return null;
-        }
-        $path = rawurldecode($path);
-        // JS decodeURIComponent also throws on percent-sequences that decode to
-        // invalid UTF-8 (overlong forms like %C0%AF, lone continuation bytes,
-        // lone surrogates); reject those too so an overlong-encoded separator
-        // cannot slip through as raw bytes.
+    public static function normalize_content_path(string $path): ?string {
+        // Bytes that are not UTF-8 (overlong forms, lone continuation bytes, lone
+        // surrogates) are refused, so they cannot stand for a separator further on.
         if (mb_check_encoding($path, 'UTF-8') === false) {
             return null;
         }
@@ -353,6 +353,29 @@ class serving {
     }
 
     /**
+     * The path after preview.php in a request, as the web server decoded it.
+     *
+     * Not get_file_argument(): for any script but pluginfile.php it takes a `file`
+     * parameter before the path, and that parameter belongs to the page being
+     * previewed; and it drops characters a file name may have (an apostrophe, an
+     * ampersand). Nothing here needs that cleaning: the path only ever picks a file
+     * under the snapshot directory ({@see self::resolve_file()}).
+     *
+     * @param array $server The request, as in $_SERVER.
+     * @return string The path, starting with a slash; empty when there is none.
+     */
+    public static function request_path(array $server): string {
+        $path = (string) ($server['PATH_INFO'] ?? '');
+        $script = (string) ($server['SCRIPT_NAME'] ?? '');
+        // Some servers repeat the script in PATH_INFO.
+        if ($script !== '' && strpos($path, $script) === 0) {
+            $path = substr($path, strlen($script));
+        }
+        // IIS hands the path over still encoded, as get_file_argument() knows.
+        return stripos((string) ($server['SERVER_SOFTWARE'] ?? ''), 'iis') !== false ? urldecode($path) : $path;
+    }
+
+    /**
      * Split the capability URL tail "/{previewId}/{relpath}" into its parts. The
      * bare form ("/{previewId}" or "/{previewId}/", i.e. an empty relpath) is
      * flagged so the serving endpoint can 302-redirect it to index.html rather
@@ -416,11 +439,11 @@ class serving {
      * cheaply and supports Range, which is what makes a video inside the snapshot
      * seekable.
      *
-     * Nothing is read until it is known what will be sent. A 304 carries no body
-     * and a range carries a slice, so reading up front would pull a whole video
-     * into memory to answer a conditional GET with nothing — repeatedly, because
-     * that is what scrubbing does. The ETag is built from identity rather than
-     * from hashing content, for the same reason.
+     * A file that is not a document is never read here: the response names it, with
+     * the window to send, and {@see self::send_body()} streams it. A video is far
+     * larger than the memory of a request, and a player asks for it whole
+     * (`bytes=0-`) and then again and again as the author scrubs. The ETag is built
+     * from identity rather than from hashing content, for the same reason.
      *
      * That identity includes the content directory's inode. Path plus mtime plus
      * size is NOT enough on its own: mtime has one-second granularity, so an
@@ -434,7 +457,8 @@ class serving {
      * @param string $contentdir Absolute snapshot content directory.
      * @param string $relpath The requested path (below the capability prefix).
      * @param array $reqheaders Optional 'ifnonematch' and 'range' request-header values.
-     * @return array{status:int,headers:array<string,string>,body:string}
+     * @return array{status:int,headers:array<string,string>,body:string} Plus 'file',
+     *         'offset' and 'length' when the body is a window of a file to stream.
      */
     public static function serve(string $contentdir, string $relpath, array $reqheaders): array {
         $file = self::resolve_file($contentdir, $relpath);
@@ -475,37 +499,39 @@ class serving {
         }
         if (is_array($range)) {
             $length = $range['end'] - $range['start'] + 1;
-            $body = self::read_slice($file, $range['start'], $length);
             $headers['Content-Range'] = 'bytes ' . $range['start'] . '-' . $range['end'] . '/' . $total;
-            $headers['Content-Length'] = (string) strlen($body);
-            return ['status' => 206, 'headers' => $headers, 'body' => $body];
+            $headers['Content-Length'] = (string) $length;
+            return ['status' => 206, 'headers' => $headers, 'body' => '', 'file' => $file,
+                'offset' => $range['start'], 'length' => $length];
         }
-        $bytes = file_get_contents($file);
-        if ($bytes === false) {
-            return self::not_found();
-        }
-        return ['status' => 200, 'headers' => $headers, 'body' => $bytes];
+        return ['status' => 200, 'headers' => $headers, 'body' => '', 'file' => $file, 'offset' => 0, 'length' => $total];
     }
 
     /**
-     * Read a byte window out of a file without loading the rest of it.
+     * Send the body of a response: its text, or the window of the file it names, a
+     * piece at a time so that no file has to fit in memory.
      *
-     * @param string $file Absolute path.
-     * @param int $start First byte to read.
-     * @param int $length Number of bytes.
-     * @return string
+     * @param array $response A response of this class.
      */
-    private static function read_slice(string $file, int $start, int $length): string {
-        $handle = fopen($file, 'rb');
+    public static function send_body(array $response): void {
+        if (!isset($response['file'])) {
+            echo $response['body'];
+            return;
+        }
+        $handle = fopen($response['file'], 'rb');
         if ($handle === false) {
-            return '';
+            return;
         }
         try {
-            if (fseek($handle, $start) !== 0) {
-                return '';
+            $left = fseek($handle, $response['offset']) === 0 ? (int) $response['length'] : 0;
+            while ($left > 0 && !feof($handle)) {
+                $piece = fread($handle, min(self::PIECE, $left));
+                if ($piece === false || $piece === '') {
+                    break;
+                }
+                echo $piece;
+                $left -= strlen($piece);
             }
-            $data = fread($handle, $length);
-            return $data === false ? '' : $data;
         } finally {
             fclose($handle);
         }

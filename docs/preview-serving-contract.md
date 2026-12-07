@@ -61,7 +61,11 @@ is all or nothing and a limit noticed halfway would leave a partial tree:
 - entry count and total **declared uncompressed** size — a zip bomb inflates past
   the second, not the first;
 - `serving::normalize_content_path()`, the same rule the serving side applies, so
-  an entry that could not be requested back can never be stored;
+  an entry that could not be requested back can never be stored. The rule takes a
+  name as it is, never as a piece of a URL: `Tema #1.pdf` and `100% natural.jpg`
+  are the names of files, and the web server has decoded a request before it gets
+  here (`serving::request_path()` reads the path after `preview.php`; a `file`
+  parameter in the query belongs to the page being previewed);
 - Unix symlinks, stored as a tiny entry whose contents are a path, which would
   otherwise pass every size and name check;
 - an `index.html` must be present, or it is not a preview.
@@ -81,7 +85,9 @@ Content-Type: <the file's real MIME type>
 
 `Cache-Control` is tiered: a scriptable document is `no-store` (it is rewritten on
 every refresh), everything else is `no-cache` with an `ETag` and Range support —
-which is what makes a video inside the snapshot seekable.
+which is what makes a video inside the snapshot seekable. Those files are sent from
+disk a piece at a time (`serving::send_body()`), never held in memory: a player
+asks for a video whole (`bytes=0-`).
 
 On **every scriptable document type** — `text/html`, **`image/svg+xml`**,
 `application/xml`, `text/xml`, `application/xhtml+xml` — additionally emit the
@@ -124,7 +130,8 @@ Snapshots expire after 30 idle minutes. Serving one pushes its clock back, so a
 preview in use never expires under the author.
 `\mod_exelearning\task\preview_session_cleanup` (registered in `db/tasks.php`,
 every 15 minutes) sweeps, and so does every replace — the store never depends on
-cron to bound its size.
+cron to bound its size. The sweep also takes the working directories (`.staging-*`,
+`*.old-*`) of a request that died before it could remove its own.
 
 ## Tests
 

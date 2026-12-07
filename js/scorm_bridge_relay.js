@@ -37,6 +37,10 @@
 (function () {
     'use strict';
 
+    // A save that track.php did not confirm is tried again this many times, this far apart.
+    var RETRIES = 3;
+    var RETRY_DELAY = 5000;
+
     /**
      * Whether a payload is a child -> parent score message (shape only).
      *
@@ -101,7 +105,10 @@
         var blockedid = config.blockedid;
         var watchdogms = config.watchdogms || 8000;
         var gracems = config.gracems || 2500;
-        var latest = null;
+        // The newest payload that track.php has not confirmed, and the tries left for it.
+        var pending = null;
+        var retries = RETRIES;
+        var retryTimer = null;
         var watchdog = null;
         var sawready = false;
 
@@ -145,6 +152,11 @@
         function clearWatchdog() {
             sawready = true;
             if (watchdog && win && win.clearTimeout) { win.clearTimeout(watchdog); watchdog = null; }
+            // A slow load is not a blocked one: the notice may be up already.
+            var b = (doc && blockedid) ? doc.getElementById(blockedid) : null;
+            if (b) { b.style.display = 'none'; }
+            var fr = iframe();
+            if (fr && fr.style) { fr.style.display = ''; }
         }
 
         function buildBody(cmi, itemscores, answered) {
@@ -163,24 +175,57 @@
             });
         }
 
-        function postTrack(cmi, itemscores, answered) {
-            var body = buildBody(cmi, itemscores, answered);
-            latest = body;
-            if (!fetchImpl) { return; }
+        // Whether the answer says the commit was recorded. A 2xx status alone does not:
+        // track.php is a Moodle AJAX script, and Moodle answers a failed one (expired
+        // session, rejected key) with HTTP 200 and the error in the body. The endpoint's
+        // own answer always has "ok", and names an error when it recorded nothing.
+        function recorded(response, text) {
+            if (!response.ok) { return false; }
             try {
+                var answer = JSON.parse(text);
+                return !!answer && typeof answer.ok === 'boolean' && !answer.error;
+            } catch (e) { return false; }
+        }
+
+        // The package was told the data was saved when it handed it over, so a save
+        // that did not get through is tried again here, a few times.
+        function retry() {
+            if (retries > 0 && !retryTimer && win && win.setTimeout) {
+                retries--;
+                retryTimer = win.setTimeout(function () { retryTimer = null; save(); }, RETRY_DELAY);
+            }
+        }
+
+        function save() {
+            var body = pending;
+            if (!body || !fetchImpl) { return; }
+            try {
+                // Not kept alive: the browser refuses a kept-alive body over 64 KiB, and
+                // a save cancelled by leaving the page is still pending for the beacon.
                 fetchImpl(trackurl, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: body,
-                    credentials: 'same-origin',
-                    keepalive: true
-                }).catch(function () { /* parent retries on the next commit / pagehide beacon. */ });
+                    credentials: 'same-origin'
+                }).then(function (response) {
+                    return response.text().then(function (text) {
+                        if (!recorded(response, text)) { retry(); return; }
+                        retries = RETRIES;
+                        // A newer payload may have arrived meanwhile.
+                        if (pending === body) { pending = null; }
+                    });
+                }).catch(retry);
             } catch (e) { /* ignore */ }
         }
 
+        function postTrack(cmi, itemscores, answered) {
+            pending = buildBody(cmi, itemscores, answered);
+            save();
+        }
+
         function flushBeacon() {
-            if (!latest || !beacon) { return; }
-            try { beacon(trackurl, new Blob([latest], { type: 'application/json' })); } catch (e) { /* ignore */ }
+            if (!pending || !beacon) { return; }
+            try { beacon(trackurl, new Blob([pending], { type: 'application/json' })); } catch (e) { /* ignore */ }
         }
 
         function onMessage(e) {

@@ -286,7 +286,6 @@ $string['previewmode']        = 'Preview mode (test):';
 $string['previewmode_desc']   = 'Nothing you do here will be saved to the gradebook.';
 $string['previewmode_enter']  = 'Try as a student (preview)';
 $string['previewmode_exit']   = 'Exit preview mode';
-$string['previewsessionbusy'] = 'The preview session is busy. Please retry.';
 $string['previewsessioncleanup'] = 'Clean up expired eXeLearning preview sessions';
 $string['privacy:metadata:core_grades'] = 'Scores obtained on eXeLearning gradable items are stored in the Moodle gradebook.';
 $string['privacy:metadata:exelearning'] = 'eXeLearning activity instances.';

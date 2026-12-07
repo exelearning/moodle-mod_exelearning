@@ -111,11 +111,19 @@ if ($method !== 'POST') {
 // One whole-project ZIP per refresh: the editor replaces the snapshot instead of
 // patching it, so there is a single upload field and no revision to track.
 $upload = $_FILES['snapshot'] ?? null;
-if (
-    !is_array($upload) || (int) ($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK
-        || !is_uploaded_file($upload['tmp_name'] ?? '')
-) {
-    exelearning_preview_emit(['status' => 400, 'body' => ['success' => false, 'error' => 'missingsnapshot']]);
+$uploaderror = snapshot_store::upload_error(
+    is_array($upload) ? $upload : null,
+    (int) ($_SERVER['CONTENT_LENGTH'] ?? 0),
+    (int) get_real_size(ini_get('post_max_size'))
+);
+if ($uploaderror === null && !is_uploaded_file($upload['tmp_name'] ?? '')) {
+    $uploaderror = 'missingsnapshot';
+}
+if ($uploaderror !== null) {
+    exelearning_preview_emit([
+        'status' => exelearning_preview_status($uploaderror),
+        'body' => ['success' => false, 'error' => $uploaderror],
+    ]);
 }
 
 // Absent on the first refresh (mint a capability), present afterwards (replace

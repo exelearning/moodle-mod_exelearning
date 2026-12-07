@@ -27,7 +27,7 @@ Con el teacher-mode ya resuelto sin inyección ([[DEC-80-06]]), se reanuda el tr
 externos en origen opaco**. [[DEC-80-03]] dejó el vídeo YouTube/Vimeo y el PDF **funcionando** en modo
 seguro mediante *promote-to-parent* con **overlay inline**, pero con una limitación documentada (sus
 líneas 187-210): el **iDevice de vídeo interactivo** con fuente **remota** no funciona en opaco, y el
-prototipo de puente de control se **revirtió por frágil**. La comparativa [[AN-015]] dejó como
+prototipo de puente de control se **revirtió por frágil**. La comparativa [[AN-016]] dejó como
 `[PENDIENTE]` decidir la integración complementaria con el bridge de eXeLearning para recuperar el
 *timing* de preguntas.
 
@@ -176,7 +176,7 @@ se hará al cerrar la implementación.
   control del player por raw `postMessage`; cambios en el iDevice de vídeo interactivo de eXeLearning;
   paridad en `wp-exelearning`/`omeka-s-exelearning` como seguimiento.
 - **Recupera el vídeo interactivo remoto en secure** sin renunciar al overlay inline, cerrando la
-  limitación de [[DEC-80-03]] y el `[PENDIENTE]` #1 de [[AN-015]].
+  limitación de [[DEC-80-03]] y el `[PENDIENTE]` #1 de [[AN-016]].
 - **Reduce la triplicación** mod/wp/omeka al compartir el módulo de política + el relay reutilizable;
   `tools/check-embed-sync.mjs` sigue como anti-drift mientras no haya infra compartida.
 - **No reabre** los vectores cerrados por el modo opaco: el endurecimiento sólo añade defensa

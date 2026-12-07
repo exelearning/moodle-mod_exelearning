@@ -182,6 +182,94 @@ describe('shim activate (handshake + transport)', () => {
     });
 });
 
+// In secure mode the tracker lives in the package document, so each page of a package
+// starts a new one. The server grades what the last commit carries: without the
+// results of the pages before, a package of several pages is graded on its last page.
+describe('shim keeps the attempt across the pages of a package', () => {
+    const CONFIG = { type: 'scorm', action: 'config', nonce: 'N' };
+    const tracks = (win) => win.postedToParent.filter((m) => m.action === 'track');
+
+    /** Opens a package page with one iDevice in the frame, answers it and reports its score. */
+    function visit(frame, idevice, suspend) {
+        document.body.innerHTML = `<div class="idevice_node" id="${idevice}"><button>Check</button></div>`;
+        const win = makeFakeWin({ name: frame.name });
+        activateAnswered(win);
+        deliver(win, { source: win.parent, data: CONFIG });
+        const before = win.API.LMSGetValue('cmi.suspend_data');
+        win.API.LMSSetValue('cmi.suspend_data', suspend);
+        win.API.LMSCommit();
+        frame.name = win.name;       // The frame keeps its name when it moves to another page.
+        return { win, before };
+    }
+
+    it('grades the iDevices of every page visited, not only those of the last one', () => {
+        const frame = { name: '' };
+        visit(frame, 'ide-a', '1. "A"; Score: 100%; Weight: 50%');
+        // Page 2 reuses slot 1 of the package's own list, as eXeLearning does.
+        const second = visit(frame, 'ide-b', '1. "B"; Score: 0%; Weight: 50%');
+
+        // The package gets back what it saved on the page before...
+        expect(second.before).toBe('1. "A"; Score: 100%; Weight: 50%');
+        // ...and the commit carries both pages: 50 % overall, not 0 %.
+        const last = tracks(second.win).pop();
+        expect(last.itemscores).toEqual({
+            'ide-a': { scorepct: 100, weighted: 50, title: 'A' },
+            'ide-b': { scorepct: 0, weighted: 50, title: 'B' },
+        });
+        expect(last.answered.sort()).toEqual(['ide-a', 'ide-b']);
+    });
+
+    it('sends on the next page what was written just before leaving the last one', () => {
+        vi.useFakeTimers();
+        try {
+            document.body.innerHTML = '<div class="idevice_node" id="ide-a"><button>Check</button></div>';
+            const first = makeFakeWin({ name: '' });
+            activateAnswered(first);
+            deliver(first, { source: first.parent, data: CONFIG });
+            first.API.LMSSetValue('cmi.suspend_data', '1. "A"; Score: 100%; Weight: 50%');
+            // The learner moves on before the 500 ms of the autocommit. Nothing runs
+            // here on the way out: a browser drops a name written while the page is
+            // going away (Chromium 158 does, at pagehide), so it has to be there already.
+            expect(tracks(first)).toHaveLength(0);
+
+            const second = makeFakeWin({ name: first.name });
+            shim.activate(second);
+            deliver(second, { source: second.parent, data: CONFIG });
+            vi.advanceTimersByTime(500);
+            expect(tracks(second)).toHaveLength(1);
+            expect(tracks(second)[0].itemscores['ide-a'].scorepct).toBe(100);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('does not send again on the next page what the last one already sent', () => {
+        vi.useFakeTimers();
+        try {
+            const frame = { name: '' };
+            const first = visit(frame, 'ide-a', '1. "A"; Score: 100%; Weight: 50%');
+            expect(tracks(first.win)).toHaveLength(1);
+
+            const second = makeFakeWin({ name: frame.name });
+            shim.activate(second);
+            deliver(second, { source: second.parent, data: CONFIG });
+            vi.advanceTimersByTime(5000);
+            expect(tracks(second)).toHaveLength(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('starts afresh when the frame carries a name that is not its own', () => {
+        document.body.innerHTML = '<div class="idevice_node" id="ide-a"><button>Check</button></div>';
+        for (const name of ['exelearningobject', 'exelearning-scorm:{not json', 'exelearning-scorm:"text"', 'exelearning-scorm:null']) {
+            const win = makeFakeWin({ name });
+            activateAnswered(win);
+            expect(win.API.LMSGetValue('cmi.suspend_data')).toBe('');
+        }
+    });
+});
+
 describe('shim boot', () => {
     it('activates in an opaque sandbox', () => {
         const win = makeFakeWin({ origin: 'null' });
@@ -231,22 +319,42 @@ describe('relay pure validators', () => {
 });
 
 describe('relay createRelay (message handling)', () => {
-    function setup() {
+    // What track.php answers to a recorded commit, unless the test says otherwise.
+    function setup(answer = { ok: true, body: '{"ok":true,"attempt":1}' }) {
         const cw = { postMessage: vi.fn() };
         const iframe = { contentWindow: cw };
         const doc = { getElementById: (id) => (id === 'exelearningobject' ? iframe : null) };
         const fetchCalls = [];
-        const fetchImpl = (url, opts) => { fetchCalls.push({ url, opts }); return { catch: () => {} }; };
+        const fetchImpl = (url, opts) => {
+            fetchCalls.push({ url, opts });
+            // A list answers the saves in order; its last entry answers the rest.
+            const now = Array.isArray(answer) ? answer[Math.min(fetchCalls.length, answer.length) - 1] : answer;
+            return now instanceof Error
+                ? Promise.reject(now)
+                : Promise.resolve({ ok: now.ok, text: () => Promise.resolve(now.body) });
+        };
         const beaconCalls = [];
         const sendBeacon = (url, blob) => { beaconCalls.push({ url, blob }); return true; };
+        const timers = [];
+        const win = {
+            addEventListener: () => {},
+            setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+            clearTimeout: () => {},
+        };
         const r = relay.createRelay(
             {
                 iframeid: 'exelearningobject', cmid: 42, trackurl: '/track.php?id=42',
                 session: 'tok', sesskey: 'SK', nonce: 'N',
             },
-            { document: doc, window: { addEventListener: () => {} }, fetch: fetchImpl, sendBeacon }
+            { document: doc, window: win, fetch: fetchImpl, sendBeacon }
         );
-        return { r, cw, fetchCalls, beaconCalls };
+        const track = (raw = '90') => r.onMessage({
+            source: cw,
+            data: { type: 'scorm', action: 'track', exelearningBridge: 'N', cmi: { 'cmi.core.score.raw': raw }, itemscores: {} },
+        });
+        // Lets the answer of a save be read.
+        const settle = async () => { for (let i = 0; i < 5; i++) { await Promise.resolve(); } };
+        return { r, cw, fetchCalls, beaconCalls, timers, track, settle };
     }
 
     it('replies to ready (from the iframe) with the config + nonce', () => {
@@ -308,12 +416,74 @@ describe('relay createRelay (message handling)', () => {
         expect(fetchCalls).toHaveLength(0);
     });
 
-    it('flushBeacon sends the last forwarded payload on unload', () => {
-        const { r, cw, beaconCalls } = setup();
-        r.onMessage({ source: cw, data: { type: 'scorm', action: 'track', exelearningBridge: 'N', cmi: { 'cmi.core.score.raw': '90' }, itemscores: {} } });
+    it('flushBeacon sends a payload that is still on its way when the page is left', () => {
+        const { r, track, beaconCalls } = setup();
+        track();
         r.flushBeacon();
         expect(beaconCalls).toHaveLength(1);
         expect(beaconCalls[0].url).toBe('/track.php?id=42');
+    });
+
+    it('sends nothing on leaving the page once track.php has recorded the result', async () => {
+        const { r, track, settle, beaconCalls } = setup();
+        track();
+        await settle();
+        r.flushBeacon();
+        expect(beaconCalls).toHaveLength(0);
+    });
+
+    // track.php is a Moodle AJAX script: an expired session or a rejected session key
+    // is answered with HTTP 200 and the error in the body.
+    it.each([
+        ['a Moodle error and status 200', { ok: true, body: '{"error":"Invalid sesskey","errorcode":"invalidsesskey"}' }],
+        ['a refusal of the endpoint', { ok: false, body: '{"ok":false,"error":"maxattemptsreached"}' }],
+        ['a page that is not the endpoint answer', { ok: true, body: '<!DOCTYPE html><html><body>Log in</body></html>' }],
+        ['no answer at all', new Error('offline')],
+    ])('keeps a result that got %s, tries again and sends it when the page is left', async (label, answer) => {
+        const { r, track, settle, fetchCalls, beaconCalls, timers } = setup(answer);
+        track('70');
+        await settle();
+        expect(fetchCalls).toHaveLength(1);
+        // Tried again a little later, three times at most.
+        for (let attempt = 2; attempt <= 4; attempt++) {
+            expect(timers).toHaveLength(attempt - 1);
+            expect(timers[attempt - 2].ms).toBe(5000);
+            timers[attempt - 2].fn();
+            await settle();
+            expect(fetchCalls).toHaveLength(attempt);
+            expect(JSON.parse(fetchCalls[attempt - 1].opts.body).cmi['cmi.core.score.raw']).toBe('70');
+        }
+        expect(timers).toHaveLength(3);
+        r.flushBeacon();
+        expect(beaconCalls).toHaveLength(1);
+    });
+
+    it('takes a result as saved when the endpoint recorded it without publishing a grade', async () => {
+        const { r, track, settle, beaconCalls, timers } = setup({ ok: true, body: '{"ok":false,"attempt":1,"rawscore":80}' });
+        track();
+        await settle();
+        r.flushBeacon();
+        expect(beaconCalls).toHaveLength(0);
+        expect(timers).toHaveLength(0);
+    });
+
+    it('does not take the answer to an older result as confirming a newer one', async () => {
+        const { r, track, settle, beaconCalls } = setup([
+            { ok: true, body: '{"ok":true,"attempt":1}' },
+            new Error('offline'),
+        ]);
+        track('50');
+        track('90');     // Written while the first save is on its way; its own save fails.
+        await settle();
+        r.flushBeacon();
+        expect(beaconCalls).toHaveLength(1);
+        expect(JSON.parse(await beaconCalls[0].blob.text()).cmi['cmi.core.score.raw']).toBe('90');
+    });
+
+    it('does not keep an ordinary save alive: browsers refuse a kept-alive body over 64 KiB', () => {
+        const { track, fetchCalls } = setup();
+        track();
+        expect(fetchCalls[0].opts.keepalive).toBeUndefined();
     });
 
 });
@@ -350,6 +520,16 @@ describe('relay watchdog (no silent legacy fallback)', () => {
         r.startWatchdog();
         r.onMessage({ source: cw, data: { type: 'scorm', action: 'ready' } });
         fire(); // no-op: watchdog was cleared.
+        expect(blocked.style.display).toBe('none');
+    });
+
+    it('shows the package again when it reports after the notice was shown (a slow load)', () => {
+        const { r, cw, iframe, blocked, fire } = setupWatchdog();
+        r.startWatchdog();
+        fire();
+        expect(iframe.style.display).toBe('none');
+        r.onMessage({ source: cw, data: { type: 'scorm', action: 'ready' } });
+        expect(iframe.style.display).toBe('');
         expect(blocked.style.display).toBe('none');
     });
 

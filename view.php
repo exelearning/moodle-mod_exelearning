@@ -476,27 +476,12 @@ if (!$mainfile) {
             'mode' => $embedmode,
             'whitelist' => $embedstrict ? \mod_exelearning\local\ui\player_iframe::embed_whitelist() : [],
         ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+        // The script that starts the bundle on this page, kept in a file of its own so
+        // the tests run it against the bundle that ships (tests/js/external_media_boot.test.js).
+        $boot = file_get_contents(__DIR__ . '/js/external_media_boot.js');
         echo html_writer::tag(
             'script',
-            $externalmedia . "\n(function () {\n" .
-            "    window.exeEmbedRelay.init(" . $embedcfg . ");\n" .
-            // This script is emitted BEFORE the player iframe so the relay's listeners are
-            // installed in time, which means the element does not exist yet: looking it up
-            // here found null, the guard below swallowed it, and the media host was never
-            // attached on any page. The symptom was silent and a long way from the cause —
-            // an interactive-video iDevice inside the sandbox asked for a video, no host
-            // answered, and the learner got a blank panel. So the lookup waits for the DOM
-            // while the relay above still does not.
-            "    var attachmedia = function () {\n" .
-            "        var f = document.getElementById('exelearningobject');\n" .
-            "        if (f && window.exeMediaHost) { window.exeMediaHost.attach(f, {}); }\n" .
-            "    };\n" .
-            "    if (document.readyState === 'loading') {\n" .
-            "        document.addEventListener('DOMContentLoaded', attachmedia);\n" .
-            "    } else {\n" .
-            "        attachmedia();\n" .
-            "    }\n" .
-            "})();"
+            $externalmedia . "\n" . $boot . "\nwindow.exeLearningExternalMedia.init(" . $embedcfg . ");"
         );
 
         // The media host above is the same bundle; it no longer needs its own injection.

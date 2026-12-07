@@ -62,4 +62,17 @@
     <license>GPLv3+</license>
     <licenseversion>3.0+</licenseversion>
   </library>
+  <!-- What the activity page and the packages actually load: the built pair of the
+       same library, vendored as eXeLearning core builds it and never patched here
+       (js/exe_external_media/verify.mjs checks both files against the manifest and the
+       dual-licence grant in CI). The four sources above are the reference copies the
+       unit tests read. -->
+  <library>
+    <location>js/exe_external_media</location>
+    <name>eXeLearning external media (built bundle)</name>
+    <description>Host and child bundles of the eXeLearning external-media library, built by https://github.com/exelearning/exelearning (source commit 3bee9769e, recorded with the digests of both files in exe-external-media.manifest.json). view.php inlines the host bundle in the activity page and package_manager installs the child bundle in every package as libs/exe_embed_shim.js.</description>
+    <version>1.0.0</version>
+    <license>GPLv3+</license>
+    <licenseversion>3.0+</licenseversion>
+  </library>
 </libraries>

@@ -136,6 +136,31 @@
         return !!data && data.type === 'scorm' && (data.action === 'config' || data.action === 'ack');
     }
 
+    // Marks a window name as holding the state of an attempt.
+    var STATE = 'exelearning-scorm:';
+
+    /**
+     * The attempt state the package page before this one left in the frame.
+     *
+     * Each page of a package is a new document, and here that means a new tracker: what
+     * the learner did on the pages before would be gone, and the server would grade the
+     * package on its last page alone. A document without an origin has no storage, and
+     * asking the Moodle page takes longer than the package takes to read its data. The
+     * name of the window is the one thing the frame keeps from page to page and that a
+     * script can read at once. The package can read and change it, as it can call the
+     * API; the server validates what arrives either way.
+     *
+     * @param {Window} win The iframe window.
+     * @returns {Object|null} The state for the tracker, or null when there is none.
+     */
+    function readState(win) {
+        try {
+            var name = String(win.name || '');
+            var state = name.indexOf(STATE) === 0 ? JSON.parse(name.slice(STATE.length)) : null;
+            return state && typeof state === 'object' ? state : null;
+        } catch (e) { return null; }
+    }
+
     /**
      * Wire the local window.API to the Moodle parent over postMessage. Requires
      * win.exeScormTracker (js/scorm_tracker.js) to be loaded first.
@@ -184,7 +209,14 @@
             // No beforeunload flush here: postMessage is async and may not reach the
             // parent during unload. The parent's pagehide sendBeacon (relay) is the
             // reliable unload safety net instead.
-            bindUnload: false
+            bindUnload: false,
+            state: readState(win),
+            // Leave the state for the next page of the package (see readState) each time
+            // it changes. Not on the way out: a name written while the page is going
+            // away is lost (Chromium 158 drops what pagehide writes).
+            keep: function (state) {
+                try { win.name = STATE + JSON.stringify(state); } catch (e) { /* ignore */ }
+            }
         });
         win.API = instance.api;
 

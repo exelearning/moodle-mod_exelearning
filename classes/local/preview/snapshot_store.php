@@ -100,8 +100,10 @@ final class snapshot_store {
     /**
      * The active snapshot limits.
      *
-     * Admins can raise them for large projects; a non-positive value falls back
-     * to the default, so the guard cannot be switched off.
+     * There is no settings page for them: an administrator who needs room for larger
+     * projects sets `previewmaxfiles` or `previewmaxbytes` with admin/cli/cfg.php
+     * (`--component=mod_exelearning`). A non-positive value falls back to the
+     * default, so the guard cannot be switched off.
      *
      * @return array{maxfiles:int,maxbytes:int}
      */
@@ -301,28 +303,54 @@ final class snapshot_store {
     }
 
     /**
-     * Reclaim snapshots whose idle lifetime has elapsed.
+     * Reclaim snapshots whose idle lifetime has elapsed, and the working directories
+     * ({@see self::stage()}, {@see self::publish()}) of a request that died before it
+     * could remove its own: each may hold a whole project.
      *
      * Cron is traffic-dependent, so this also runs opportunistically on every
      * replace: the store never depends on a scheduled task to bound its size.
      *
-     * @return int Number of snapshots removed.
+     * @return int Number of directories removed.
      */
     public static function sweep_expired(): int {
         $root = self::root();
         $count = 0;
         $entries = is_dir($root) ? scandir($root) : false;
         foreach ($entries ?: [] as $id) {
-            if (!preg_match(serving::UUID_RE, $id)) {
+            $path = $root . '/' . $id;
+            if (preg_match(serving::UUID_RE, $id)) {
+                $touched = @filemtime($path . '/access');
+            } else if (strpos($id, '.staging-') === 0 || strpos($id, '.old-') !== false) {
+                // No request lives as long as a snapshot may stay idle.
+                $touched = @filemtime($path);
+            } else {
                 continue;
             }
-            $touched = @filemtime($root . '/' . $id . '/access');
             if ($touched === false || time() - $touched > self::TTL_SECONDS) {
-                remove_dir($root . '/' . $id);
+                remove_dir($path);
                 $count++;
             }
         }
         return $count;
+    }
+
+    /**
+     * Why an upload cannot be used, if it cannot.
+     *
+     * @param array|null $upload The entry of $_FILES, null when there is none.
+     * @param int $contentlength Size of the request body.
+     * @param int $postmax The post_max_size of PHP in bytes, 0 for no limit.
+     * @return string|null An error code, null when the upload arrived.
+     */
+    public static function upload_error(?array $upload, int $contentlength, int $postmax): ?string {
+        $code = (int) ($upload['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($code === UPLOAD_ERR_OK) {
+            return null;
+        }
+        // Over post_max_size PHP drops the whole body, so no file is listed at all.
+        $dropped = $upload === null && $postmax > 0 && $contentlength > $postmax;
+        $toolarge = $dropped || $code === UPLOAD_ERR_INI_SIZE || $code === UPLOAD_ERR_FORM_SIZE;
+        return $toolarge ? 'previewtoolarge' : 'missingsnapshot';
     }
 
     /**

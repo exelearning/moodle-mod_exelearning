@@ -65,14 +65,22 @@ function exelearning_preview_send(array $response): void {
         header($name . ': ' . $value);
     }
     http_response_code($response['status']);
-    echo $response['body'];
+    // As readfile_accel() does before it sends a file: nothing may hold one in a buffer
+    // on its way out. A handler such as zlib compression can only be flushed.
+    while (ob_get_level()) {
+        $handlers = ob_list_handlers();
+        if (array_pop($handlers) === 'default output handler') {
+            ob_end_clean();
+        } else {
+            ob_end_flush();
+        }
+    }
+    serving::send_body($response);
     die;
 }
 
-// Slash arguments: PATH_INFO is "/{previewId}/{relpath}". get_file_argument()
-// reads it robustly whether or not $CFG->slasharguments is enabled (the same
-// helper pluginfile.php / tokenpluginfile.php use).
-$parsed = serving::parse_capability_path((string) get_file_argument());
+// Slash arguments: PATH_INFO is "/{previewId}/{relpath}", read by serving::request_path().
+$parsed = serving::parse_capability_path(serving::request_path($_SERVER));
 $previewid = $parsed['previewid'];
 $relpath = $parsed['relpath'];
 

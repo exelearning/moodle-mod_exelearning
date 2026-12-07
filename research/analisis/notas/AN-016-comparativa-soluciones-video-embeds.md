@@ -1,5 +1,5 @@
 ---
-id: AN-015
+id: AN-016
 titulo: "Comparativa: soluciones de embeds de vídeo (YouTube/Vimeo) en contenido no confiable — mod_exelearning vs procomún vs eXeLearning vs el paper"
 fecha: 2026-06-19
 fuentes:

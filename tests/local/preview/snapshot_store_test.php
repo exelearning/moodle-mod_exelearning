@@ -59,6 +59,18 @@ final class snapshot_store_test extends advanced_testcase {
     }
 
     /**
+     * What a response puts on the wire.
+     *
+     * @param array $response A response of serving::serve().
+     * @return string
+     */
+    private function sent(array $response): string {
+        ob_start();
+        serving::send_body($response);
+        return ob_get_clean();
+    }
+
+    /**
      * Build a ZIP from a path => contents map.
      *
      * @param array $entries Path => contents.
@@ -186,6 +198,59 @@ final class snapshot_store_test extends advanced_testcase {
     }
 
     /**
+     * A request that dies while a snapshot is being extracted or swapped in leaves its
+     * working directory behind, with up to a whole project in it. The sweep reclaims
+     * those too, once no request can still be at work on them.
+     */
+    public function test_sweep_reclaims_what_a_dead_request_left(): void {
+        $id = snapshot_store::replace($this->userid, $this->cmid, $this->zip(['index.html' => 'ok']))['previewid'];
+        $left = [
+            $this->root . '/.staging-0123456789abcdef01234567',
+            $this->root . '/' . $id . '.old-0123456789ab',
+        ];
+        foreach ($left as $dir) {
+            mkdir($dir . '/content', 0777, true);
+            file_put_contents($dir . '/content/index.html', 'x');
+            touch($dir, time() - snapshot_store::TTL_SECONDS - 60);
+        }
+        // One that a request is extracting into at this moment.
+        $busy = $this->root . '/.staging-ffffffffffffffffffffffff';
+        mkdir($busy . '/content', 0777, true);
+
+        snapshot_store::sweep_expired();
+
+        foreach ($left as $dir) {
+            $this->assertDirectoryDoesNotExist($dir);
+        }
+        $this->assertDirectoryExists($busy);
+        $this->assertNotNull(snapshot_store::get_content_dir($id));
+    }
+
+    /**
+     * An upload that PHP refused for its size is answered as too large, which is what
+     * happened, and not as a request that came without a snapshot.
+     */
+    public function test_upload_error(): void {
+        $postmax = 8 * 1024 * 1024;
+        $this->assertNull(snapshot_store::upload_error(['error' => UPLOAD_ERR_OK], 1000, $postmax));
+
+        $this->assertSame('previewtoolarge', snapshot_store::upload_error(['error' => UPLOAD_ERR_INI_SIZE], 1000, $postmax));
+        $this->assertSame('previewtoolarge', snapshot_store::upload_error(['error' => UPLOAD_ERR_FORM_SIZE], 1000, $postmax));
+        // Over post_max_size PHP drops the whole body: no file is listed at all.
+        $this->assertSame('previewtoolarge', snapshot_store::upload_error(null, $postmax + 1, $postmax));
+        // A post_max_size of 0 is no limit.
+        $this->assertSame('missingsnapshot', snapshot_store::upload_error(null, $postmax + 1, 0));
+
+        $this->assertSame('missingsnapshot', snapshot_store::upload_error(null, 1000, $postmax));
+        $this->assertSame('missingsnapshot', snapshot_store::upload_error(['error' => UPLOAD_ERR_NO_FILE], 1000, $postmax));
+        $this->assertSame('missingsnapshot', snapshot_store::upload_error(['error' => UPLOAD_ERR_PARTIAL], 1000, $postmax));
+
+        // The endpoint asks (it is an entry-point script, out of coverage scope).
+        $source = file_get_contents(__DIR__ . '/../../../editor/preview_session.php');
+        $this->assertStringContainsString('snapshot_store::upload_error(', $source);
+    }
+
+    /**
      * Serving a snapshot pushes its expiry back, so an in-use preview survives.
      */
     public function test_serving_refreshes_the_idle_clock(): void {
@@ -302,8 +367,64 @@ final class snapshot_store_test extends advanced_testcase {
 
         $partial = serving::serve($dir, 'a.txt', ['range' => 'bytes=2-4']);
         $this->assertSame(206, $partial['status']);
-        $this->assertSame('234', $partial['body']);
+        $this->assertSame('234', $this->sent($partial));
+        $this->assertSame('3', $partial['headers']['Content-Length']);
         $this->assertSame('bytes 2-4/10', $partial['headers']['Content-Range']);
+    }
+
+    /**
+     * A file is sent from disk a piece at a time. A video in a project is far larger
+     * than the memory of a request, and a player asks for it whole (`bytes=0-`): the
+     * answer must not be built as one string.
+     */
+    public function test_serve_streams_a_file_instead_of_holding_it(): void {
+        $video = random_bytes(200000);
+        $id = snapshot_store::replace($this->userid, $this->cmid, $this->zip([
+            'index.html' => 'x',
+            'clip.mp4' => $video,
+        ]))['previewid'];
+        $dir = snapshot_store::get_content_dir($id);
+
+        $requests = [
+            'whole' => [[], 200, $video],
+            'open-ended range' => [['range' => 'bytes=0-'], 206, $video],
+            'range across pieces' => [['range' => 'bytes=60000-150000'], 206, substr($video, 60000, 90001)],
+        ];
+        foreach ($requests as $label => [$headers, $status, $expected]) {
+            $response = serving::serve($dir, 'clip.mp4', $headers);
+            $this->assertSame($status, $response['status'], $label);
+            $this->assertSame('', $response['body'], $label);
+            $this->assertTrue($this->sent($response) === $expected, $label);
+        }
+    }
+
+    /**
+     * A project whose files have a percent sign, a hash or a question mark in their
+     * names can be previewed, and those files are served. Such a name used to be taken
+     * for a piece of a URL: the archive was refused as a whole and no page could be
+     * previewed.
+     */
+    public function test_file_names_are_not_read_as_urls(): void {
+        $files = [
+            'index.html' => 'x',
+            'content/resources/100% natural.jpg' => 'percent',
+            'content/resources/Tema #1.pdf' => 'hash',
+            'content/resources/what?.txt' => 'question',
+            'content/resources/a%20b.txt' => 'encoded',
+            "content/resources/it's & co.txt" => 'apostrophe',
+        ];
+        $result = snapshot_store::replace($this->userid, $this->cmid, $this->zip($files));
+        $this->assertArrayNotHasKey('error', $result);
+        $dir = snapshot_store::get_content_dir($result['previewid']);
+
+        unset($files['index.html']);
+        foreach ($files as $name => $contents) {
+            $response = serving::serve($dir, $name, []);
+            $this->assertSame(200, $response['status'], $name);
+            $this->assertSame($contents, $this->sent($response), $name);
+        }
+        // A space in the request is not the file with %20 in its name.
+        $this->assertSame(404, serving::serve($dir, 'content/resources/a b.txt', [])['status']);
     }
 
     /**
@@ -329,7 +450,7 @@ final class snapshot_store_test extends advanced_testcase {
         $after = serving::serve($dir, 'style/main.css', []);
 
         $this->assertNotSame($before, $after['headers']['ETag']);
-        $this->assertSame('a{color:#222}', $after['body']);
+        $this->assertSame('a{color:#222}', $this->sent($after));
         // The stale tag must not win a conditional request.
         $this->assertSame(200, serving::serve($dir, 'style/main.css', ['ifnonematch' => $before])['status']);
     }

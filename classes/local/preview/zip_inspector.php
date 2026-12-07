@@ -86,7 +86,8 @@ final class zip_inspector {
         $isdir = substr($name, -1) === '/';
         $candidate = $isdir ? rtrim($name, '/') : $name;
         // Same path guard the serving side applies, so an entry that could not be
-        // requested back can never be written in the first place.
+        // requested back can never be written in the first place. The name is taken as
+        // it is: a percent sign or a hash in it is part of the name.
         if ($candidate === '' || serving::normalize_content_path($candidate) !== $candidate) {
             return 'invalidpreviewpath';
         }

@@ -179,6 +179,21 @@ final class player_iframe_test extends advanced_testcase {
         $this->assertArrayNotHasKey('Content-Security-Policy', $sub);
         $this->assertArrayNotHasKey('Permissions-Policy', $sub);
 
+        // A browser runs script in more than HTML: an SVG image or an XML document opened
+        // by its own URL is a document too, on the Moodle origin with the session cookie.
+        foreach (['img/logo.svg', 'img/LOGO.SVG', 'data/feed.xml', 'page.xhtml', 'page.xht', 'old.htm'] as $scriptable) {
+            $doc = player_iframe::content_headers($scriptable, 'https://moodle.example.net');
+            $this->assertArrayHasKey('Content-Security-Policy', $doc, $scriptable);
+            $this->assertStringContainsString('sandbox ', $doc['Content-Security-Policy'], $scriptable);
+        }
+        foreach (['img/photo.png', 'libs/common.js', 'doc.pdf', 'not-html.txt'] as $inert) {
+            $this->assertArrayNotHasKey(
+                'Content-Security-Policy',
+                player_iframe::content_headers($inert, 'https://moodle.example.net'),
+                $inert
+            );
+        }
+
         // Legacy mode was removed: a leftover iframemode=legacy config still emits the secure
         // headers (no silent downgrade).
         set_config('iframemode', 'legacy', 'mod_exelearning');

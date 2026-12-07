@@ -39,4 +39,4 @@ herramienta_ia:
 - Fuentes: `seguridad-html-js-recursos-educativos.md` (ES) + `security-html-js-educational-resources.en.md`
   (EN) + `anexos-tecnicos.md`. Verificación adversarial del bridge 7/7 (`:280`).
 
-Es el marco del que parten DEC-80-01/DEC-80-02/DEC-80-03. Comparado en **AN-015**.
+Es el marco del que parten DEC-80-01/DEC-80-02/DEC-80-03. Comparado en **AN-016**.

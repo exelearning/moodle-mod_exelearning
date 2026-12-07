@@ -26,11 +26,11 @@ caller of that entry point, never a parallel pipeline:
 
 ```mermaid
 flowchart TD
-  subgraph PKG["Published eXeLearning package (same-origin iframe)"]
+  subgraph PKG["Published eXeLearning package (opaque-origin iframe)"]
     SCORM["pipwerks SCORM 1.2 calls"]
   end
 
-  SCORM -->|"LMSSetValue → window.API (js/scorm_tracker.js)"| EP
+  SCORM -->|"LMSSetValue → window.API in the package page → postMessage → relay (js/scorm_bridge_relay.js)"| EP
   EP["track.php — sesskey in the POST body (SEC-04), capability, mode"] --> ING
   WS["save_track web service (mobile, DEC-26-02)"] --> ING
 

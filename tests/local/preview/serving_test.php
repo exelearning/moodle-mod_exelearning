@@ -114,8 +114,7 @@ final class serving_test extends advanced_testcase {
 
     /**
      * Path normalization is traversal-safe: it defaults to index.html, strips
-     * leading slashes, resolves '.'/'..', and rejects escapes (literal and
-     * percent-encoded), NUL bytes and malformed encoding.
+     * leading slashes, resolves '.'/'..', and rejects escapes and NUL bytes.
      */
     public function test_normalize_content_path(): void {
         $this->assertSame('index.html', serving::normalize_content_path(''));
@@ -123,31 +122,76 @@ final class serving_test extends advanced_testcase {
         $this->assertSame('foo/bar', serving::normalize_content_path('///foo/bar'));
         $this->assertSame('b', serving::normalize_content_path('a/../b'));
         $this->assertSame('c', serving::normalize_content_path('a/b/../../c'));
-        $this->assertSame('foo bar.png', serving::normalize_content_path('foo%20bar.png'));
-        $this->assertSame('index.html', serving::normalize_content_path('?x=1'));
 
         $this->assertNull(serving::normalize_content_path('../secret'));
-        $this->assertNull(serving::normalize_content_path('%2e%2e%2fsecret'));
+        $this->assertNull(serving::normalize_content_path('a/../../secret'));
         $this->assertNull(serving::normalize_content_path('..'));
         $this->assertNull(serving::normalize_content_path("with\0nul"));
-        $this->assertNull(serving::normalize_content_path('bad%zz'));
     }
 
     /**
-     * Byte-for-byte parity with core: JS decodeURIComponent throws (=> null =>
-     * 404) on percent-sequences that decode to invalid UTF-8, so the PHP mirror
-     * must reject them too — an overlong '/', a lone continuation byte, and a
-     * lone surrogate — rather than passing the raw bytes through. Valid encoding
-     * (ASCII and multibyte) still resolves.
+     * The path is the name of a file, not a piece of a URL: the web server has decoded
+     * a request before it gets here, and the name of a ZIP entry was never encoded. So
+     * a percent sign, a hash and a question mark are characters of the name. Decoding
+     * again, or cutting at the hash, would turn the name of one file into another.
+     */
+    public function test_normalize_content_path_takes_the_name_as_it_is(): void {
+        foreach (['100% natural.jpg', 'Tema #1.pdf', 'what?.txt', 'a%20b.png', 'bad%zz', '%2e%2e%2fname'] as $name) {
+            $this->assertSame($name, serving::normalize_content_path($name));
+            $this->assertSame('img/' . $name, serving::normalize_content_path('/img/' . $name));
+        }
+    }
+
+    /**
+     * Bytes that are not UTF-8 are refused (an overlong '/', a lone continuation byte,
+     * a lone surrogate), so they cannot stand for a separator further on. Valid names,
+     * ASCII or not, resolve.
      */
     public function test_normalize_content_path_rejects_invalid_utf8(): void {
-        $this->assertNull(serving::normalize_content_path('%C0%AF'));
-        $this->assertNull(serving::normalize_content_path('a%C0%AFb'));
-        $this->assertNull(serving::normalize_content_path('%80'));
-        $this->assertNull(serving::normalize_content_path('%ED%A0%80'));
+        $this->assertNull(serving::normalize_content_path("\xC0\xAF"));
+        $this->assertNull(serving::normalize_content_path("a\xC0\xAFb"));
+        $this->assertNull(serving::normalize_content_path("\x80"));
+        $this->assertNull(serving::normalize_content_path("\xED\xA0\x80"));
 
         $this->assertSame('html/page-2.html', serving::normalize_content_path('html/page-2.html'));
-        $this->assertSame("resum\u{00e9}.html", serving::normalize_content_path('resum%C3%A9.html'));
+        $this->assertSame("resum\u{00e9}.html", serving::normalize_content_path("resum\u{00e9}.html"));
+    }
+
+    /**
+     * The route is the path after preview.php and nothing else. A `file` parameter
+     * belongs to the page being previewed (a PDF viewer page is told its document that
+     * way) and must not replace the route, as it does in get_file_argument(); and no
+     * character of a file name is dropped, as PARAM_PATH drops an apostrophe.
+     */
+    public function test_request_path(): void {
+        $id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeffff0000';
+        $_GET['file'] = '../doc.pdf';
+        $server = ['SCRIPT_NAME' => '/mod/exelearning/preview.php', 'PATH_INFO' => "/{$id}/libs/pdfjs/viewer.html"];
+        $this->assertSame("/{$id}/libs/pdfjs/viewer.html", serving::request_path($server));
+        unset($_GET['file']);
+
+        $server['PATH_INFO'] = "/{$id}/it's & co #1 100%.jpg";
+        $this->assertSame("/{$id}/it's & co #1 100%.jpg", serving::request_path($server));
+        // Some servers repeat the script in PATH_INFO.
+        $server['PATH_INFO'] = "/mod/exelearning/preview.php/{$id}/index.html";
+        $this->assertSame("/{$id}/index.html", serving::request_path($server));
+        // IIS hands the path over still encoded, as get_file_argument() knows.
+        $iis = ['SERVER_SOFTWARE' => 'Microsoft-IIS/10.0', 'PATH_INFO' => "/{$id}/a%20b.png"];
+        $this->assertSame("/{$id}/a b.png", serving::request_path($iis));
+        $this->assertSame('', serving::request_path([]));
+    }
+
+    /**
+     * preview.php takes its route from request_path() and sends the answer through
+     * send_body(), which streams a file (the entry-point script is out of coverage
+     * scope, so this asserts the wiring at the source level).
+     */
+    public function test_serving_endpoint_reads_the_path_and_streams_the_answer(): void {
+        $source = file_get_contents(__DIR__ . '/../../../preview.php');
+        $this->assertStringContainsString('serving::request_path($_SERVER)', $source);
+        $this->assertStringNotContainsString('get_file_argument', $source);
+        $this->assertStringContainsString('serving::send_body($response)', $source);
+        $this->assertStringNotContainsString("echo \$response['body']", $source);
     }
 
     /**

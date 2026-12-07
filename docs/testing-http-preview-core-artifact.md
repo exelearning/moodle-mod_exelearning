@@ -29,17 +29,17 @@ Install the archive through the normal embedded-editor installer, or replace the
 
 Open an activity editor and verify the browser network sequence:
 
-1. `POST editor/preview_session.php?cmid=...&sesskey=...` returns protocol version 2.
-2. New project assets are uploaded once to `/{previewId}/assets`.
-3. Revision 1 is published to `/{previewId}/revisions`.
-4. The iframe loads `preview.php/{previewId}/index.html`.
-5. The iframe sandbox omits `allow-same-origin`.
-6. Scriptable responses include the sandbox CSP.
-7. Editing one page publishes only changed generated documents.
-8. An unchanged image or video is not uploaded again.
-9. Closing the editor or TTL cleanup removes the preview session.
+1. `POST editor/preview_session.php?cmid=...&sesskey=...` carries the whole project as
+   one ZIP (multipart field `snapshot`) and returns `{"success":true,"previewId":"..."}`.
+2. The iframe loads `preview.php/{previewId}/index.html`.
+3. The iframe sandbox omits `allow-same-origin`.
+4. Scriptable responses include the sandbox CSP.
+5. Editing a page posts the whole project again, now with `previewId`: the snapshot is
+   replaced in place and the capability URL stays the same.
+6. Closing the editor (`DELETE ...&previewId=...`) removes the snapshot; so does the
+   sweep, once it has gone 30 minutes without a request.
 
-The test should also cover external media, page navigation, a large ranged asset, session expiry, and recreation after a serving `404`.
+The test should also cover external media, page navigation, a large ranged asset, a file whose name has a `#`, a `%` or a `?` in it, session expiry, and recreation after a serving `404`.
 
 ## Playground policy
 
@@ -65,5 +65,4 @@ Record in the PR:
 - Moodle, PHP and database versions;
 - the browser used;
 - the preview management and serving requests observed;
-- confirmation that the iframe is opaque;
-- confirmation that unchanged assets are not retransmitted.
+- confirmation that the iframe is opaque.

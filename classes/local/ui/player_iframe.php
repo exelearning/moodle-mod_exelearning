@@ -281,13 +281,15 @@ final class player_iframe {
      * Referer header; and nosniff forces each file to be interpreted by its declared
      * Content-Type, so a package cannot smuggle executable HTML behind, e.g., a .pdf path
      * (the promoted PDF player is unsandboxed). The document-level Content-Security-Policy
-     * and Permissions-Policy are added only for an HTML document (subresources ignore
-     * them). The caller (exelearning_pluginfile) is just a header-emitting loop, since the
+     * and Permissions-Policy are added for every type a browser runs script in: HTML, and
+     * also SVG and XML, which are documents too when opened by their own URL (through
+     * pluginfile.php that is the Moodle origin, with the session cookie). Subresources
+     * ignore them. The caller (exelearning_pluginfile) is just a header-emitting loop, since the
      * package always renders opaque. Keeping the decision and the values here makes them
      * unit-testable (the pluginfile callback that emits them exits via send_stored_file
      * and cannot be unit-tested directly).
      *
-     * @param string $filename The served file name (only *.html(?) get CSP/Permissions-Policy).
+     * @param string $filename The served file name (its extension decides CSP/Permissions-Policy).
      * @param string $wwwroot This Moodle site's $CFG->wwwroot (origin is derived from it).
      * @return array Map of header name => value (empty when no headers apply).
      */
@@ -297,8 +299,9 @@ final class player_iframe {
             'Referrer-Policy' => 'no-referrer',
             'X-Content-Type-Options' => 'nosniff',
         ];
-        // CSP + Permissions-Policy are document-level and only meaningful on an HTML page.
-        if (preg_match('~\.html?$~i', $filename)) {
+        // CSP + Permissions-Policy are document-level: only meaningful on a file that the
+        // browser can open as a document and run script in.
+        if (preg_match('~\.(html?|xhtml?|xht|svg|xml)$~i', $filename)) {
             $siteorigin = preg_replace('~^(https?://[^/]+).*~i', '$1', $wwwroot);
             $headers['Permissions-Policy'] = self::permissions_policy();
             $headers['Content-Security-Policy'] = self::content_security_policy($siteorigin);

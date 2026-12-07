@@ -194,7 +194,12 @@ final class package_manager {
     }
 
     /**
-     * Whether both extracted SCORM files match this plugin's bundled pair.
+     * Whether the scripts this plugin puts in a package match the ones it ships now: the
+     * SCORM pair, and the tracker, the bridge and the external media client.
+     *
+     * The page that hosts a package always runs the current scripts, so a package left
+     * with older ones would keep a bug the plugin has fixed, or talk to its host in a
+     * protocol the host no longer speaks.
      *
      * @param int $contextid Module context id.
      * @param int $revision Extracted content revision.
@@ -202,17 +207,37 @@ final class package_manager {
      */
     private static function runtime_is_current(int $contextid, int $revision): bool {
         $fs = get_file_storage();
-        $current = true;
+        $assets = [];
         foreach (['SCORM_API_wrapper.js', 'SCOFunctions.js'] as $name) {
-            $asset = __DIR__ . '/../../assets/scorm/' . $name;
-            if (!is_file($asset)) {
+            $assets[$name] = __DIR__ . '/../../assets/scorm/' . $name;
+            if (!is_file($assets[$name])) {
                 // As in extract_stored(), never attempt to install half a runtime.
                 return true;
             }
-            $file = $fs->get_file($contextid, 'mod_exelearning', 'content', $revision, '/libs/', $name);
-            $current = $current && $file && $file->get_contenthash() === sha1_file($asset);
         }
-        return $current;
+        // One that is missing here is not installed either (see extract_stored()).
+        $assets += array_filter(self::client_assets(), 'is_file');
+        foreach ($assets as $name => $asset) {
+            $file = $fs->get_file($contextid, 'mod_exelearning', 'content', $revision, '/libs/', $name);
+            if (!$file || $file->get_contenthash() !== sha1_file($asset)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The scripts of this plugin copied into the libs/ folder of every package, which
+     * run inside the package document (DEC-80-01).
+     *
+     * @return string[] Name in libs/ => path in the plugin.
+     */
+    private static function client_assets(): array {
+        return [
+            'scorm_tracker.js' => __DIR__ . '/../../js/scorm_tracker.js',
+            'exe_scorm_bridge.js' => __DIR__ . '/../../js/scorm_bridge_shim.js',
+            'exe_embed_shim.js' => __DIR__ . '/../../js/exe_external_media/exe-external-media-child.min.js',
+        ];
     }
 
     /**
@@ -451,11 +476,7 @@ final class package_manager {
             $runtimepaths[$shimname] = $assetpath;
         }
         // Refresh the opaque viewer bridge and media client alongside the runtime (DEC-80-01).
-        $clientassets = $runtimepaths + [
-            'scorm_tracker.js' => __DIR__ . '/../../js/scorm_tracker.js',
-            'exe_scorm_bridge.js' => __DIR__ . '/../../js/scorm_bridge_shim.js',
-            'exe_embed_shim.js' => __DIR__ . '/../../js/exe_external_media/exe-external-media-child.min.js',
-        ];
+        $clientassets = $runtimepaths + self::client_assets();
         foreach ($clientassets as $destname => $assetpath) {
             if (!is_file($assetpath)) {
                 continue;

@@ -41,4 +41,4 @@ herramienta_ia:
 - **Documentación propia:** `docs/negocio/decisiones/0026-apertura-segura-elpx.md`,
   `0027-reproduccion-segura-embeds-elpx.md`. Commits `cda2d108`, `34aadfab`, `18b8d1a4`.
 
-Comparado en detalle en **AN-015**.
+Comparado en detalle en **AN-016**.
