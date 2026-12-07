@@ -134,6 +134,21 @@ class behat_mod_exelearning extends behat_base {
     }
 
     /**
+     * Opens an activity through the link the gradebook gives to one of its iDevices.
+     *
+     * @When /^I open the eXeLearning activity "([^"]*)" at the iDevice "([^"]*)"$/
+     * @param string $idnumber Activity idnumber.
+     * @param string $idevice The iDevice's objectid.
+     */
+    public function i_open_the_exelearning_activity_at_the_idevice(string $idnumber, string $idevice): void {
+        global $DB;
+
+        $moduleid = (int) $DB->get_field('modules', 'id', ['name' => 'exelearning'], MUST_EXIST);
+        $cmid = $DB->get_field('course_modules', 'id', ['module' => $moduleid, 'idnumber' => $idnumber], MUST_EXIST);
+        $this->getSession()->visit($this->locate_path("/mod/exelearning/view.php?id={$cmid}&idevice={$idevice}"));
+    }
+
+    /**
      * Commits visits through the same ingestion the viewer uses, so each one leaves an
      * attempt and what is needed to continue it (DEC-193-01).
      *

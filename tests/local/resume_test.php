@@ -90,11 +90,19 @@ final class resume_test extends advanced_testcase {
      * @param array $scores Map objectid => score (0..100) the package has registered.
      * @param string $status cmi.core.lesson_status.
      * @param string[]|null $answered Objectids answered in the visit (default: all of them).
+     * @param array $extra Other payload fields the viewer sends.
      * @return array Result of track::ingest().
      */
-    private function commit(array $activity, string $session, array $scores, string $status, ?array $answered = null): array {
+    private function commit(
+        array $activity,
+        string $session,
+        array $scores,
+        string $status,
+        ?array $answered = null,
+        array $extra = []
+    ): array {
         [$instance, $course, $cm, $student] = $activity;
-        return track::ingest($instance, $course, $cm, (int) $student->id, [
+        return track::ingest($instance, $course, $cm, (int) $student->id, $extra + [
             'session'  => $session,
             'answered' => $answered ?? array_keys($scores),
             'cmi'      => [
@@ -384,6 +392,35 @@ final class resume_test extends advanced_testcase {
      * old state to pages it was not made on.
      */
     public function test_attempt_is_not_continued_on_a_changed_package(): void {
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete');
+
+        $this->replace_package($activity);
+
+        $this->assertNull(resume::open_attempt($instance, (int) $student->id));
+    }
+
+    /**
+     * Stores another package for the activity, as an upload or a save in the editor does.
+     *
+     * @param array $activity Output of {@see self::create_activity()}.
+     * @return void
+     */
+    private function replace_package(array $activity): void {
+        [$instance, , , , $context] = $activity;
+        get_file_storage()->create_file_from_string([
+            'contextid' => $context->id, 'component' => 'mod_exelearning', 'filearea' => 'package',
+            'itemid' => (int) $instance->revision + 1, 'filepath' => '/', 'filename' => 'replaced.elpx',
+        ], 'another package');
+    }
+
+    /**
+     * Saving the activity's settings, or a plugin upgrade that refreshes the runtime,
+     * moves the activity to a new revision of the same package. The unfinished attempts
+     * were made on that package: they are still continued.
+     */
+    public function test_attempt_is_continued_on_a_new_revision_of_the_same_package(): void {
         global $DB;
         $activity = $this->create_activity();
         [$instance, , , $student] = $activity;
@@ -392,7 +429,146 @@ final class resume_test extends advanced_testcase {
         $DB->set_field('exelearning', 'revision', $instance->revision + 1, ['id' => $instance->id]);
         $instance = $DB->get_record('exelearning', ['id' => $instance->id], '*', MUST_EXIST);
 
+        $this->assertSame(1, resume::open_attempt($instance, (int) $student->id)->attempt);
+    }
+
+    /**
+     * A viewer left open while the teacher replaces the package keeps sending what it
+     * holds from the old one. That state is the old package's: the attempt is not
+     * continued with it on the new one.
+     */
+    public function test_viewer_left_open_on_a_replaced_package_does_not_make_the_attempt_resumable(): void {
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $package = resume::package_hash($instance);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{40}$/', $package);
+        $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete', null, ['package' => $package]);
+        $this->assertSame(1, resume::open_attempt($instance, (int) $student->id)->attempt);
+
+        $this->replace_package($activity);
+        // The page is still open on the old package and the learner answers in it.
+        $scores = [self::FIRST => 40, self::SECOND => 70];
+        $this->commit($activity, 'visit1', $scores, 'incomplete', null, ['package' => $package]);
+
         $this->assertNull(resume::open_attempt($instance, (int) $student->id));
+    }
+
+    /**
+     * The number of a deleted attempt goes to the learner's next one. What the deleted
+     * attempt held is not the new attempt's: an iDevice left unanswered in it counts 0,
+     * not the result it had before.
+     */
+    public function test_attempt_that_takes_the_number_of_a_deleted_one_does_not_inherit_its_results(): void {
+        global $DB;
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $this->commit($activity, 'visit1', [self::FIRST => 100, self::SECOND => 100], 'incomplete');
+        // The teacher deletes it in the attempts report.
+        $DB->delete_records('exelearning_attempt', ['exelearningid' => $instance->id, 'userid' => $student->id]);
+
+        // The next visit answers the first iDevice wrong; the second only carries its load seed.
+        $this->commit($activity, 'visit2', [self::FIRST => 0, self::SECOND => 0], 'incomplete', [self::FIRST]);
+
+        $this->assertEqualsWithDelta(0.0, (float) $DB->get_field('exelearning_attempt', 'rawscore', [
+            'exelearningid' => $instance->id, 'userid' => $student->id, 'attempt' => 1, 'itemnumber' => 0,
+        ]), 0.001);
+        $this->assertEquals(
+            [self::FIRST => 0, self::SECOND => 0],
+            array_map(
+                static fn(array $info) => $info['scorepct'],
+                resume::open_attempt($instance, (int) $student->id)->itemscores
+            )
+        );
+    }
+
+    /**
+     * A learner who asked for a new attempt gets one, even when another viewer still
+     * open on the attempt they gave up commits to it afterwards.
+     */
+    public function test_attempt_given_up_stays_given_up_when_another_viewer_commits_to_it(): void {
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete');
+        $this->assertTrue(resume::forget_attempt($instance, (int) $student->id));
+
+        $this->commit($activity, 'visit1', [self::FIRST => 40, self::SECOND => 70], 'incomplete', [self::SECOND]);
+
+        $this->assertNull(resume::open_attempt($instance, (int) $student->id));
+        // The attempt they start next is continued as any other.
+        $this->commit($activity, 'visit2', [self::FIRST => 10], 'incomplete');
+        $this->assertSame(2, resume::open_attempt($instance, (int) $student->id)->attempt);
+    }
+
+    /**
+     * Commits what a viewer holds the way the tracker does: the results by objectid, the
+     * iDevices answered in the viewer and when each of those got its result.
+     *
+     * @param array $activity Output of {@see self::create_activity()}.
+     * @param array $scores Map objectid => score (0..100) the viewer holds.
+     * @param array $answeredat Map objectid => time (ms) of each answer given in the viewer.
+     * @return array Result of track::ingest().
+     */
+    private function commit_timed(array $activity, array $scores, array $answeredat): array {
+        [$instance, $course, $cm, $student] = $activity;
+        return track::ingest($instance, $course, $cm, (int) $student->id, [
+            'session'    => 'visit1',
+            'itemscores' => array_map(
+                static fn($score) => ['scorepct' => $score, 'weighted' => 50, 'title' => ''],
+                $scores
+            ),
+            'answered'   => array_keys($answeredat),
+            'answeredat' => $answeredat,
+            'cmi'        => [
+                'cmi.core.score.raw'     => (string) (array_sum($scores) / max(1, count($scores))),
+                'cmi.core.score.max'     => '100',
+                'cmi.core.lesson_status' => 'incomplete',
+                'cmi.suspend_data'       => $this->suspend_data($scores),
+            ],
+        ], false);
+    }
+
+    /**
+     * A viewer names, with every commit, all the iDevices answered in it. One left open
+     * while another viewer improves an answer must not bring the earlier result back
+     * when it commits again: the later answer is the one that counts.
+     */
+    public function test_viewer_left_open_does_not_bring_back_an_answer_replaced_since(): void {
+        global $DB;
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $overall = fn() => (float) $DB->get_field('exelearning_attempt', 'rawscore', [
+            'exelearningid' => $instance->id, 'userid' => $student->id, 'attempt' => 1, 'itemnumber' => 0,
+        ]);
+        // One viewer answers the first iDevice and stays open.
+        $this->commit_timed($activity, [self::FIRST => 40, self::SECOND => 0], [self::FIRST => 1000]);
+        // Another, continuing the attempt, answers it again and does better.
+        $this->commit_timed($activity, [self::FIRST => 90, self::SECOND => 0], [self::FIRST => 3000]);
+        // Back in the first, the learner answers the second iDevice. The commit still
+        // names the first one, with the result it has there.
+        $this->commit_timed(
+            $activity,
+            [self::FIRST => 40, self::SECOND => 50],
+            [self::FIRST => 1000, self::SECOND => 5000]
+        );
+        // That viewer reported 45 as the attempt's score; the server says why it kept its own.
+        $this->assertDebuggingCalled();
+
+        $this->assertEqualsWithDelta(70.0, $overall(), 0.001);
+        $this->assertEquals(
+            [self::FIRST => 90, self::SECOND => 50],
+            array_map(
+                static fn(array $info) => $info['scorepct'],
+                resume::open_attempt($instance, (int) $student->id)->itemscores
+            )
+        );
+
+        // Answering the first iDevice again there is a later answer: it replaces the other.
+        $this->commit_timed(
+            $activity,
+            [self::FIRST => 20, self::SECOND => 50],
+            [self::FIRST => 7000, self::SECOND => 5000]
+        );
+        $this->assertEqualsWithDelta(35.0, $overall(), 0.001);
     }
 
     /**

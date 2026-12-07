@@ -58,6 +58,9 @@ cuenta de invitado ni la leen ni la escriben.
 **La página.** El tracker informa de la ruta del iframe dentro del paquete en cada
 `load`. El servidor la guarda sólo si es una página del paquete (la portada o una bajo
 `html/`) que existe en su revisión actual, y la siguiente visita abre el iframe ahí.
+El tracker recibe la página que el servidor recuerda, así que informa también de la
+página en que se abre una visita cuando es otra, y reintenta unas pocas veces la posición
+que el servidor no llegó a guardar.
 Cualquier otro `.html` del paquete (un recurso adjunto, la plantilla de un iDevice) se
 abriría sin el menú. Funciona también con la calificación apagada. Un enlace del libro
 de calificaciones a un iDevice sigue abriendo la portada.
@@ -68,8 +71,11 @@ de calificaciones a un iDevice sigue abriendo la portada.
 intento. Un intento terminado no se reabre nunca: que está terminado se anota en el envío
 que lo termina, que descarta el estado del paquete, y no se vuelve a calcular después.
 
-Tampoco se continúa un intento si el paquete ya no está en la revisión en la que se
-guardó su estado.
+Tampoco se continúa un intento si la actividad ya no sirve el paquete con el que se
+produjo su estado. El paquete se identifica por el hash de contenido del archivo
+guardado. Cada envío dice con qué paquete trabaja su visor y el estado se guarda con ese
+nombre: un visor que sigue abierto mientras el docente sustituye el paquete no puede hacer
+que el intento se continúe en el nuevo.
 
 Para continuarlo, el visor reutiliza su token de sesión (los envíos caen en el mismo
 intento y no cuentan para `maxattempt`) y arranca el tracker con lo que ese intento dejó:
@@ -79,13 +85,23 @@ Si los resultados no se conocen por `objectid`, el intento no se reanuda.
 
 Como el token se comparte, puede haber dos visores abiertos sobre el mismo intento. Cada
 envío se combina con los resultados que el intento ya tiene guardados: vale el dato del
-envío para los iDevices respondidos en esa visita y el guardado para los demás. Un envío
-de un visor que sigue abierto en un intento anterior no sustituye el estado del último.
+envío para los iDevices respondidos en esa visita y el guardado para los demás. Un visor
+nombra en cada envío todos los iDevices respondidos en él, así que el que sigue abierto
+reenvía sus respuestas antiguas: cada una viaja con la hora en que se dio (`answeredat`,
+reloj del navegador) y vale la guardada si es posterior. El `cmi.suspend_data` de un visor
+no sabe lo que registró el otro, así que el guardado puede ir por detrás de los
+resultados: para un resultado que el servidor tiene, el tracker ignora lo que el paquete
+escribe antes de que el alumno toque la página, que es el paquete restaurando su estado y
+no una respuesta. Un envío de un visor que sigue abierto en un intento anterior no
+sustituye el estado del último. Un envío que crea un intento no hereda nada: el número de
+un intento borrado se vuelve a dar.
 Guardar el estado es accesorio: si falla, el envío se registra y califica igual.
 
 El alumno ve un aviso («Está continuando el intento N») con el enlace «Empezar un intento
 nuevo» mientras le queden intentos. El enlace es una acción con `sesskey` que borra el
-estado guardado (el intento y sus resultados se quedan) y redirige a la URL limpia. La
+estado guardado (el intento y sus resultados se quedan), anota el intento como abandonado
+(su número en negativo) para que un visor que siga abierto en él no lo vuelva a hacer
+continuable, y redirige a la URL limpia. La
 acción se niega, igual que el enlace se oculta, si al alumno no le quedan intentos.
 
 No se construye un índice del lado de Moodle: el paquete trae su propio menú y
@@ -109,7 +125,14 @@ No se construye un índice del lado de Moodle: el paquete trae su propio menú y
   mostró que, si el docente añade un iDevice calificable al paquete, un intento
   completado vuelve a parecer abierto y una visita posterior puede bajar su nota.
 - **Continuar un intento tras cambiar el paquete.** El formato heredado nombra posiciones
-  de página: en la revisión nueva pueden corresponder a otros iDevices.
+  de página: en el paquete nuevo pueden corresponder a otros iDevices.
+- **Atar el estado a la revisión de la actividad.** Era el primer diseño. La revisión
+  también sube al guardar los ajustes o al refrescar el runtime tras actualizar el plugin,
+  con el mismo paquete, y todos los intentos a medias dejaban de continuarse. Además el
+  servidor anotaba su revisión actual, no la del visor que enviaba.
+- **Que un visor envíe sólo lo respondido desde su último envío confirmado.** Evitaría
+  reenviar respuestas antiguas, pero un intento creado por un visor ya abierto (el docente
+  borra el intento mientras tanto) se quedaría sin las filas de lo respondido antes.
 - **Recalcular la nota global sólo con lo que trae cada envío.** Con dos visores sobre
   el mismo intento, el que cargó primero borraría de la nota lo que el otro respondió
   después.
@@ -144,8 +167,10 @@ No se construye un índice del lado de Moodle: el paquete trae su propio menú y
 
 - `tests/local/resume_test.php`: página válida o no, intento abierto o terminado, último
   intento, intento borrado, formato heredado, «empezar un intento nuevo» y su límite, dos
-  visores sobre el mismo intento, envío sobre un intento anterior, paquete cambiado,
-  iDevice añadido después de terminar y fallo al guardar el estado.
+  visores sobre el mismo intento (incluida una respuesta antigua reenviada), envío sobre
+  un intento anterior o abandonado, intento que toma el número de uno borrado, paquete
+  cambiado (también con un visor abierto), mismo paquete en otra revisión, iDevice añadido
+  después de terminar y fallo al guardar el estado.
 - `tests/js/scorm_tracker.test.js` y `tests/js/scorm-runtime-integration.test.js`: el
   tracker arranca con el estado guardado y el runtime real del paquete lo restaura.
 - `tests/behat/mod_exelearning.feature`: el iframe se abre en la página guardada, el aviso

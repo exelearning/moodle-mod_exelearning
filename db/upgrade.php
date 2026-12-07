@@ -672,5 +672,22 @@ function xmldb_exelearning_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026120500, 'exelearning');
     }
 
+    // Stage 26 (2026120700): the state in exelearning_resume belongs to the package it
+    // was produced on, named by the content hash of the stored file. The revision it
+    // carried also moves when the settings are saved again with the same package, which
+    // stopped every unfinished attempt from being continued.
+    if ($oldversion < 2026120700) {
+        $table = new xmldb_table('exelearning_resume');
+        $field = new xmldb_field('revision');
+        if ($dbman->field_exists($table, $field)) {
+            $dbman->drop_field($table, $field);
+        }
+        $field = new xmldb_field('packagehash', XMLDB_TYPE_CHAR, '40', null, null, null, null, 'attempt');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        upgrade_mod_savepoint(true, 2026120700, 'exelearning');
+    }
+
     return true;
 }

@@ -120,6 +120,18 @@ Feature: View a mod_exelearning activity and its attempts report
     When I am on the "Multi-page unit" "exelearning activity" page logged in as teacher1
     Then the "src" attribute of "iframe#exelearningobject" "css_element" should contain "/index.html"
 
+  Scenario: A link to an iDevice opens the front page, which then replaces the page remembered
+    Given the following "activities" exist:
+      | activity    | name            | course | idnumber | packagefilepath                                |
+      | exelearning | Multi-page unit | C1     | exemp    | research/fixtures/elpx/multipage-gradable.elpx |
+    And "student1" left the eXeLearning activity "exemp" on the package page "html/page-2.html"
+    When I log in as "student1"
+    And I open the eXeLearning activity "exemp" at the iDevice "idevice-tf-0001"
+    Then the "src" attribute of "iframe#exelearningobject" "css_element" should contain "/index.html"
+    # The tracker is told the page the server remembers and reports every other one,
+    # the front page this visit opens on included.
+    And "//script[contains(., 'html\/page-2.html')]" "xpath_element" should exist
+
   Scenario: A student continues an unfinished attempt or starts a new one
     Given the following "activities" exist:
       | activity    | name            | course | idnumber | packagefilepath                                |

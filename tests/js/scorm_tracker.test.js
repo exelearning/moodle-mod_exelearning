@@ -1058,6 +1058,60 @@ describe('createScormApi: resuming an unfinished attempt', () => {
         expect(api.LMSGetValue('cmi.suspend_data')).toBe('');
     });
 
+    // Two viewers open on one attempt each leave their own payload behind, and neither
+    // knows what the other recorded. The results the server holds are the complete ones:
+    // what the package restores from the payload on load is not an answer.
+    it('keeps a held result the package restores differently until the learner answers on the page', () => {
+        const xhr = makeXhr(200);
+        const tracker = createScormApi(config(xhr));
+        tracker.api.LMSInitialize('');
+        // On load the package restores ide-b as unanswered: the payload comes from a
+        // viewer that never saw it answered.
+        tracker.api.LMSSetValue('cmi.suspend_data', 'exe12/1|ide-a;7;1;1;80;50;0;100|ide-b;7;0;1;0;50;0;100');
+        tracker.noteInteraction(document.getElementById('a'));
+        tracker.api.LMSSetValue('cmi.suspend_data', 'exe12/1|ide-a;7;1;1;100;50;0;100|ide-b;7;0;1;0;50;0;100');
+        tracker.api.LMSSetValue('cmi.core.score.raw', '50');
+        scheduled();
+        expect(lastBody(xhr).itemscores).toEqual({
+            'ide-a': { scorepct: 100, weighted: 50, title: '' },
+            'ide-b': { scorepct: 40, weighted: 50, title: '' },
+        });
+        expect(lastBody(xhr).answered).toEqual(['ide-a']);
+        // Answering it on this page is an answer like any other.
+        tracker.api.LMSSetValue('cmi.suspend_data', 'exe12/1|ide-a;7;1;1;100;50;0;100|ide-b;7;1;1;70;50;0;100');
+        scheduled();
+        expect(lastBody(xhr).itemscores['ide-b'].scorepct).toBe(70);
+        expect(lastBody(xhr).answered.sort()).toEqual(['ide-a', 'ide-b']);
+    });
+
+    // Every commit names all the iDevices answered in the viewer. The time of each
+    // answer lets the server keep a later one recorded by another viewer.
+    it('says when each answered iDevice got its result', () => {
+        const xhr = makeXhr(200);
+        let clock = 1000;
+        const tracker = createScormApi({ ...config(xhr), now: () => clock });
+        tracker.api.LMSInitialize('');
+        tracker.noteInteraction(document.getElementById('a'));
+        clock = 5000;
+        tracker.api.LMSSetValue('cmi.suspend_data', 'exe12/1|ide-a;7;1;1;100;50;0;100|ide-b;7;1;1;40;50;0;100');
+        tracker.api.LMSSetValue('cmi.core.score.raw', '70');
+        clock = 9000;
+        scheduled();
+        expect(lastBody(xhr).answeredat).toEqual({ 'ide-a': 5000 });
+    });
+
+    // The state a commit leaves behind belongs to the package the viewer runs, which
+    // can have been replaced since the page was loaded.
+    it('names the package the viewer runs in every commit', () => {
+        const xhr = makeXhr(200);
+        const tracker = createScormApi({ ...config(xhr), package: 'abc123' });
+        tracker.api.LMSInitialize('');
+        tracker.noteInteraction(document.getElementById('a'));
+        tracker.api.LMSSetValue('cmi.core.score.raw', '70');
+        scheduled();
+        expect(lastBody(xhr).package).toBe('abc123');
+    });
+
     // A package exported by an older eXeLearning writes the legacy payload, which names
     // page-local slots. The stored results say which iDevice owns each restored entry, so
     // an entry earned on another page is not credited to whatever sits in its slot here.
@@ -1119,6 +1173,55 @@ describe('createScormApi: remembering the package page the learner is on', () =>
         tracker.reportLocation(BASE + 'html/unit-3.html');
         tracker.reportLocation(BASE + 'html/unit-3.html#section');
         expect(xhr.calls).toHaveLength(1);
+    });
+
+    // The visit can open on a page other than the one the server remembers: a link to
+    // an iDevice opens the front page. `location` is the remembered page, so the page
+    // the visit opens on is reported like any other.
+    it('reports the page the visit opens on when the server remembers another', () => {
+        const xhr = makeXhr(200);
+        const tracker = createScormApi(config(xhr, { location: 'html/unit-5.html' }));
+        tracker.reportLocation(BASE + 'index.html');
+        expect(JSON.parse(xhr.lastPayload).location).toBe('index.html');
+    });
+
+    it('sends again a position the server did not take, while the learner stays on that page', () => {
+        const xhr = makeXhr(503);
+        let retry = null;
+        const tracker = createScormApi(config(xhr, { setTimeout: (fn) => { retry = fn; return 1; } }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        expect(xhr.calls).toHaveLength(1);
+        expect(retry).toBeTypeOf('function');
+        // The connection is back.
+        xhr.status = 200;
+        const again = retry;
+        retry = null;
+        again();
+        expect(xhr.calls).toHaveLength(2);
+        expect(JSON.parse(xhr.lastPayload).location).toBe('html/unit-4.html');
+        expect(retry).toBeNull();
+    });
+
+    it('does not send an old position again once the learner has moved on', () => {
+        const xhr = makeXhr(503);
+        let retry = null;
+        const tracker = createScormApi(config(xhr, { setTimeout: (fn) => { retry = fn; return 1; } }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        const stale = retry;
+        xhr.status = 200;
+        tracker.reportLocation(BASE + 'html/unit-5.html');
+        expect(xhr.calls).toHaveLength(2);
+        stale();
+        expect(xhr.calls).toHaveLength(2);
+    });
+
+    it('sends a position that never reached the server again', () => {
+        const xhr = makeXhr(200, { fireLoad: false });
+        let retry = null;
+        const tracker = createScormApi(config(xhr, { setTimeout: (fn) => { retry = fn; return 1; } }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        xhr.onerror();
+        expect(retry).toBeTypeOf('function');
     });
 
     it('reads the package root as its front page and decodes page names', () => {
