@@ -47,7 +47,6 @@ define('NO_MOODLE_COOKIES', true);
 // file-serving endpoints (tokenpluginfile / pluginfile-style scripts).
 define('NO_DEBUG_DISPLAY', true);
 
-// @codingStandardsIgnoreLine — path is fixed relative to /mod/exelearning/.
 require(__DIR__ . '/../../config.php');
 
 use mod_exelearning\local\preview\serving;

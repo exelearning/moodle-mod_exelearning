@@ -37,7 +37,6 @@
 
 define('AJAX_SCRIPT', true);
 
-// @codingStandardsIgnoreLine — path is fixed relative to /mod/exelearning/editor/.
 require('../../../config.php');
 
 use mod_exelearning\local\preview\snapshot_store;
