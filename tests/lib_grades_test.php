@@ -122,6 +122,63 @@ final class lib_grades_test extends advanced_testcase {
     }
 
     /**
+     * The completion-grade relaxation behaves on real form submissions: values
+     * arrive as strings, the overall item is a column only in OVERALL mode, a
+     * brand-new activity (id 0) cannot borrow another activity's registered item,
+     * and the other validation errors are always returned untouched.
+     */
+    public function test_relax_completion_grade_errors_form_submissions(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $generator = $this->getDataGenerator()->get_plugin_generator('mod_exelearning');
+        $peritem = $generator->create_instance(['course' => $course->id, 'grademodel' => 1]);
+        $overall = $generator->create_instance(['course' => $course->id, 'grademodel' => 0]);
+
+        $errors = ['name' => 'required', 'completionpassgrade' => 'core rejected it'];
+
+        // OVERALL mode, overall item (0), as the form posts it: cleared.
+        $relaxed = exelearning_relax_completion_grade_errors(
+            $errors,
+            ['completiongradeitemnumber' => '0', 'grademodel' => '0'],
+            $overall->id
+        );
+        $this->assertSame(['name' => 'required'], $relaxed);
+
+        // PERITEM mode with string values: a registered item is cleared too.
+        $relaxed = exelearning_relax_completion_grade_errors(
+            $errors,
+            ['completiongradeitemnumber' => '1', 'grademodel' => '1'],
+            $peritem->id
+        );
+        $this->assertSame(['name' => 'required'], $relaxed);
+
+        // The overall item has no column in PERITEM mode: kept, with the rest.
+        $kept = exelearning_relax_completion_grade_errors(
+            $errors,
+            ['completiongradeitemnumber' => '0', 'grademodel' => '1'],
+            $peritem->id
+        );
+        $this->assertSame($errors, $kept);
+
+        // With "Require passing grade" on, nothing is relaxed or dropped.
+        $kept = exelearning_relax_completion_grade_errors(
+            $errors,
+            ['completiongradeitemnumber' => '1', 'grademodel' => '1', 'completionpassgrade' => '1'],
+            $peritem->id
+        );
+        $this->assertSame($errors, $kept);
+
+        // A new activity has no items yet; item 1 of another activity does not count.
+        $kept = exelearning_relax_completion_grade_errors(
+            $errors,
+            ['completiongradeitemnumber' => '1', 'grademodel' => '1'],
+            0
+        );
+        $this->assertSame($errors, $kept);
+    }
+
+    /**
      * exelearning_apply_grade_category() re-parents every grade item under the
      * configured grade category.
      */

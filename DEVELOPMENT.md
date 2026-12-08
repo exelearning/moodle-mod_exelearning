@@ -76,6 +76,164 @@ vendor/bin/phpunit --coverage-html coverage --filter mod_exelearning
 CI enables xdebug on its designated PHP coverage matrix cell; the other cells use
 `coverage: none`. Generate coverage locally with a driver enabled.
 
+## Mutation testing
+
+Coverage says which lines the tests execute, not whether a test would notice if
+those lines were wrong. [Infection](https://infection.github.io/) answers that:
+it makes small changes (*mutants*) to the plugin's PHP, such as `>` into `>=`,
+`&&` into `||`, or a removed `return`, then reruns the tests that cover each
+change. A mutant the tests catch is **killed**. A mutant they don't catch has
+**escaped**, which points to a missing or weak assertion. It complements
+coverage and is report-only: no MSI threshold gates CI.
+
+### Running it
+
+```bash
+make upd && make test                 # once: initialises Moodle's PHPUnit environment
+make test-mutation                    # the whole configured scope (slow, see below)
+make test-mutation ARGS=classes/local/track.php
+make test-mutation ARGS="classes/grades tests/grades_test.php"   # restrict the tests too
+make test-mutation ARGS="'mod_exelearning\local\zip_utils::is_safe_path'"
+```
+
+`ARGS` goes to Infection unchanged: positional arguments are source files,
+directories, `Class::method` selectors or test files. The first run installs
+`pcov` in the container (as root) and downloads the pinned Infection PHAR to
+`vendor/infection-<version>.phar`, checking its SHA-256. Reports go to
+`build/infection/`:
+
+| File | Content |
+| --- | --- |
+| `infection.html` | Browsable report with every mutant and its diff |
+| `infection.log` | Escaped, timed-out and not-covered mutants with diffs |
+| `summary.log`, `summary.json` | Counts and scores (machine-readable) |
+| `infection.json` | Every mutant, machine-readable |
+| `per-mutator.md` | Scores per mutation operator |
+
+The container has no git, so for a run limited to what you changed, list the
+files on the host:
+
+```bash
+make test-mutation ARGS="$(git diff --name-only main -- classes | tr '\n' ' ')"
+```
+
+Outside Docker, from any Moodle install whose PHPUnit is initialised and has
+pcov or xdebug: `sh mod/exelearning/scripts/mutation-test.sh [infection args]`.
+Infection 0.35 needs PHP 8.3 or later to run. That requirement applies only to
+this development tool; the plugin still supports PHP 8.1.
+
+### Scope and configuration
+
+`infection.json5` mutates `classes/completion`, `classes/grades` and
+`classes/local`: grading, completion, attempts and tracking, migration, and
+package and ZIP handling (about 2,000 mutants). Moodle core, `vendor/`, the
+bundled editor, admin UI adapters (`classes/admin`), `lib.php` and the tests
+are outside the scope. In `classes/local`, the admin style uploads
+(`styles_service.php`), the SCORM serve-time transforms (`scorm/`) and the
+editor and URL helpers are excluded for now: they are the next files to add
+once the current scope runs reliably. The scope differs from `tests/coverage.php`
+on purpose: coverage measures all logic, while mutation testing starts where
+a silent regression costs the most. If you change the scope, also update the
+CI shards in `.github/workflows/mutation.yml`.
+
+### How it fits Moodle
+
+- **Plugin-only PHPUnit config.** Infection replaces the test suites in its
+  PHPUnit configuration for every mutant, so the plugin can't be selected with
+  `--testsuite`. `scripts/mutation-test.sh` has Moodle write the plugin's own
+  configuration (`admin/tool/phpunit/cli/util.php --buildcomponentconfigs` →
+  `phpunit.xml` in the plugin root, gitignored) and runs Infection on it with
+  Moodle's PHPUnit (`../../vendor/bin/phpunit`), so the plugin must sit at
+  `<moodle>/mod/exelearning` (Moodle 5.0 and earlier, as in Docker and CI).
+- **Mutated code is really loaded.** Infection injects a mutant through a
+  `file://` stream wrapper that substitutes the file when Moodle's class loader
+  includes it. While that wrapper is active, `fread()` returns at most 8 KiB per
+  call. Moodle's `zip_archive` reads a ZIP's central directory with a single
+  call, so with the wrapper active every test that unpacks a real `.elpx`
+  failed with core warnings, and the mutant counted as killed even when nothing
+  was mutated. `scripts/infection-bootstrap.php` (the bootstrap of that
+  configuration only) loads the mutated file once and then restores the native
+  wrapper. With it, a run with an unmutated replacement passes, and mutants are
+  killed by failing assertions, not by I/O warnings.
+- **One thread.** Moodle has a single PHPUnit database and dataroot per site,
+  and every test resets them, so parallel PHPUnit processes would corrupt each
+  other's state. `threads` is 1; do not raise it with `--threads`. Parallelism
+  comes from separate Moodle sites instead: CI splits the scope into shards
+  that run as separate jobs.
+- **Covering test methods only.** The script passes `--only-covering-test-cases`,
+  so each mutant reruns only the test methods that cover it, not their whole
+  test files.
+- **Quiet tests.** Infection aborts its initial run on the first byte written to
+  STDERR. Tests must not print diagnostics on success; put them in the
+  assertion message instead.
+- **Coverage attribution.** Infection only runs the tests that cover a mutated
+  line, according to the initial run's coverage. Code that is executed only
+  through helpers or the data generator is still attributed; code no test
+  reaches is reported as *not covered*.
+
+### CI
+
+`.github/workflows/mutation.yml` runs on one cell of the CI matrix (Moodle 5.0,
+PHP 8.3, PostgreSQL, pcov):
+
+- **Pull requests** that touch the mutated directories mutate only the changed
+  lines (`--git-diff-lines` against the base branch).
+- **Every Monday**, and on **manual dispatch** without paths, it mutates the
+  whole scope in five parallel shards (grading, tracking, package, manifest,
+  migration). A manual run with a space-separated list of paths runs only those.
+
+Escaped mutants show up as annotations. The job summary shows the metrics
+table, and the HTML, JSON and text reports are uploaded as an
+`infection-report-<shard>` artifact. Only an execution error fails the job, never a
+score.
+
+### Reading the results
+
+| Metric | Meaning |
+| --- | --- |
+| Killed | A test failed with the mutant: the behaviour is checked. |
+| Escaped | Every covering test passed: a missing or weak assertion, or an equivalent mutant. |
+| Not covered | No test executes the line. |
+| Timed out | The mutant made the tests exceed the timeout (an infinite loop, for example). Counted as detected. |
+| Errors | The mutant crashed PHP (a fatal error, for example). Counted as detected. |
+| MSI | Detected mutants / all mutants. |
+| Covered-code MSI | Detected mutants / covered mutants: the quality of the existing assertions. |
+| Mutation code coverage | Covered mutants / all mutants. |
+
+To investigate an escaped mutant, open its diff in `infection.html` or
+`infection.log` and ask what observable behaviour would change if the mutant
+were the real code. If a user or the gradebook could see a difference, write
+a test that asserts it: a boundary value, the error path, or the other branch.
+If no observable behaviour changes (an equivalent mutant, such as a
+redundant cast on a value that is already an int), leave it; don't add
+assertions on internals just to kill it. Rerun the file with
+`make test-mutation ARGS=<file>` to confirm.
+
+### Cost and baseline
+
+Measured locally (Docker Desktop on macOS, Moodle 5.0.7, PHP 8.3, pcov, one
+thread). Expect different figures on other machines and in CI:
+
+| Run | Mutants | Killed | Escaped | Not covered | Covered-code MSI | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| `classes/grades` + `classes/completion` | 417 | 275 | 142 | 0 | 66% | 1 h 33 min |
+| `grade_recalculator.php` + `completion_validator.php`, after the new tests | 79 | 64 | 15 | 0 | 81% | 9 min |
+
+Each run starts with the plugin's whole suite under coverage (about 6 minutes
+here), then spends roughly 2 to 15 seconds per mutant, depending on how many
+tests cover the mutated line. Most escaped mutants in the grading shard are in
+`grade_sync.php` (82) and `grade_item_manager.php` (34). The remaining ones in
+`grade_recalculator.php` are equivalent: defaults for columns that every
+instance row has, redundant casts, and a `continue` that may become `break`
+because no later item would be published. The other shards were not run in full
+locally; the whole scope has about 1,970 mutants, which is why CI splits it.
+
+To raise the score gradually: review the escaped mutants of each file in the
+pull request that touches it (CI already annotates them), cover the
+*not covered* ones in grading and tracking first, and introduce
+`minCoveredMsi` only once a few scheduled runs show a stable figure, set
+slightly below that figure so that it catches regressions.
+
 ## Behat
 
 Initialise the Behat environment once:

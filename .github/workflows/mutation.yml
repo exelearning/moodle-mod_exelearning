@@ -1,0 +1,167 @@
+name: Mutation testing
+
+# Infection mutation testing (DEVELOPMENT.md#mutation-testing). Report-only: no
+# minimum MSI gates anything until a baseline has been agreed.
+#  - Pull requests that touch the mutated source mutate only their changed lines.
+#  - The weekly schedule, and a manual run without paths, mutate the whole
+#    configured scope split into parallel shards: each shard is its own runner
+#    and Moodle database, so the single-thread rule per database still holds.
+#  - A manual run with paths mutates only those paths.
+on:
+  pull_request:
+    paths:
+      - 'classes/completion/**'
+      - 'classes/grades/**'
+      - 'classes/local/**'
+      - 'infection.json5'
+      - 'scripts/mutation-test.sh'
+      - 'scripts/infection-autoload.php'
+      - 'scripts/infection-bootstrap.php'
+      - '.github/workflows/mutation.yml'
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      paths:
+        description: 'Space-separated source paths to mutate (empty = whole configured scope)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  infection:
+    name: infection (${{ matrix.shard }})
+    runs-on: ubuntu-22.04
+    # Escaped mutants rerun every covering test; GitHub caps a job at 360 minutes.
+    timeout-minutes: 330
+
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.paths == '')) && '["grading", "tracking", "package", "manifest", "migration"]' || '["selected"]') }}
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: 'postgres'
+          POSTGRES_HOST_AUTH_METHOD: 'trust'
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=3
+
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v7
+        with:
+          path: plugin
+          # Full history so --git-diff-base can find the merge base on pull requests.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # One representative cell of the CI matrix (Moodle 5.0, PHP 8.3, PostgreSQL),
+      # the same one that produces coverage. Infection 0.35 needs PHP >= 8.3. pcov
+      # matches the local Docker environment.
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          ini-values: max_input_vars=5000
+          coverage: pcov
+
+      - name: Initialise moodle-plugin-ci
+        run: |
+          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci ^4
+          echo "$(cd ci/bin; pwd)" >> "$GITHUB_PATH"
+          echo "$(cd ci/vendor/bin; pwd)" >> "$GITHUB_PATH"
+          sudo locale-gen en_AU.UTF-8
+
+      - name: Install moodle-plugin-ci
+        # Also initialises Moodle's PHPUnit environment.
+        run: moodle-plugin-ci install --plugin ./plugin --db-host=127.0.0.1
+        env:
+          DB: pgsql
+          MOODLE_BRANCH: MOODLE_500_STABLE
+
+      - name: Run Infection
+        # moodle-plugin-ci copies the plugin, .git included, to moodle/mod/exelearning.
+        working-directory: moodle/mod/exelearning
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PATHS: ${{ inputs.paths }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -f
+          # Shards of the scope in infection.json5, sized to similar run times.
+          case "$SHARD" in
+            grading) PATHS="classes/grades classes/completion" ;;
+            tracking) PATHS="classes/local/track.php classes/local/tracking_endpoint.php classes/local/attempts.php" ;;
+            package) PATHS="classes/local/package_manager.php classes/local/zip_utils.php" ;;
+            manifest) PATHS="classes/local/package.php" ;;
+            migration) PATHS="classes/local/migration" ;;
+          esac
+          if [ "$EVENT" = "pull_request" ]; then
+            set -- --git-diff-lines --git-diff-base="origin/$BASE_REF"
+          else
+            # Word-split the paths into separate arguments (globbing is off).
+            # shellcheck disable=SC2086
+            set -- $PATHS
+          fi
+          sh scripts/mutation-test.sh --no-progress --logger-github=true "$@"
+
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        working-directory: moodle/mod/exelearning
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          f=build/infection/summary.json
+          if [ ! -f "$f" ]; then
+            echo "No Infection summary was produced; see the Run Infection step log." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+          jq -r '.stats | [
+            "## Mutation testing: \(env.SHARD)",
+            "",
+            "| Metric | Value |",
+            "| --- | ---: |",
+            "| Mutants | \(.totalMutantsCount) |",
+            "| Killed | \(.killedCount) |",
+            "| Escaped | \(.escapedCount) |",
+            "| Not covered | \(.notCoveredCount) |",
+            "| Timed out | \(.timeOutCount) |",
+            "| Errors | \(.errorCount) |",
+            "| Syntax errors | \(.syntaxErrorCount) |",
+            "| Skipped / ignored | \(.skippedCount) / \(.ignoredCount) |",
+            "| MSI | \(.msi)% |",
+            "| Covered-code MSI | \(.coveredCodeMsi)% |",
+            "| Mutation code coverage | \(.mutationCodeCoverage)% |"
+          ] | .[]' "$f"
+          echo ""
+          echo "Full reports (HTML, JSON, text) are in the \`infection-report-$SHARD\` artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: infection-report-${{ matrix.shard }}
+          path: |
+            moodle/mod/exelearning/build/infection/*.html
+            moodle/mod/exelearning/build/infection/*.json
+            moodle/mod/exelearning/build/infection/*.log
+            moodle/mod/exelearning/build/infection/*.md
+          if-no-files-found: warn
+          retention-days: 30

@@ -77,7 +77,8 @@ tags, never SHA pins; checkout `v7`, create-pull-request `v8`, and update-agent-
 ## Documentation and commands
 
 [DEVELOPMENT](DEVELOPMENT.md) documents commands; Makefile and CI resolve discrepancies.
-`make test ARGS=mod/exelearning/tests/track_test.php`, `make test-js`, `make check-version`.
+`make test ARGS=mod/exelearning/tests/track_test.php`, `make test-js`, `make check-version`,
+`make test-mutation ARGS=classes/local/track.php` (Infection; see DEVELOPMENT.md).
 Do not point PHPUnit at the entire plugin directory: its `vendor/` can cause collisions.
 
 For architecture decisions, read [research/AGENTS.md](research/AGENTS.md) and the

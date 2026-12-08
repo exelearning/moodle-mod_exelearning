@@ -1,0 +1,48 @@
+// Mutation testing (Infection) for mod_exelearning. Run it through
+// `make test-mutation` or scripts/mutation-test.sh; see DEVELOPMENT.md.
+{
+    "$schema": "https://raw.githubusercontent.com/infection/infection/0.35.15/resources/schema.json",
+    "source": {
+        // Grading, completion, tracking, migration and package/ZIP handling.
+        "directories": [
+            "classes/completion",
+            "classes/grades",
+            "classes/local"
+        ],
+        // Not yet in scope (relative to the directories above): admin style
+        // uploads, SCORM serve-time transforms and editor/URL helpers. Add them
+        // once the current scope runs reliably (DEVELOPMENT.md#mutation-testing).
+        "excludes": [
+            "editor_paths.php",
+            "embedded_editor_source_resolver.php",
+            "idevice_types.php",
+            "scorm",
+            "styles_service.php",
+            "urls.php"
+        ]
+    },
+    // Each mutant boots Moodle and resets its test database between tests.
+    "timeout": 120,
+    // Moodle has one PHPUnit database and dataroot per site: parallel PHPUnit
+    // processes would reset each other's data. Keep a single thread.
+    "threads": 1,
+    "tmpDir": "build/infection/tmp",
+    // Lets Infection reflect classes that extend Moodle core classes.
+    "bootstrap": "scripts/infection-autoload.php",
+    "phpUnit": {
+        // The plugin-only configuration Moodle generates (util.php --buildcomponentconfigs).
+        "configDir": ".",
+        "customPath": "../../vendor/bin/phpunit"
+    },
+    "logs": {
+        "text": "build/infection/infection.log",
+        "html": "build/infection/infection.html",
+        "summary": "build/infection/summary.log",
+        "summaryJson": "build/infection/summary.json",
+        "json": "build/infection/infection.json",
+        "perMutator": "build/infection/per-mutator.md"
+    },
+    "mutators": {
+        "@default": true
+    }
+}
