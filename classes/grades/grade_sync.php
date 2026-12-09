@@ -142,10 +142,11 @@ final class grade_sync {
             ['id' => $exelearningid]
         );
 
-        if ($detected === []) {
-            // No gradable iDevices: PERITEM has no grade items at all, OVERALL keeps
-            // its single aggregated column. Place whatever exists under the configured
-            // grade category (DEC-19-01); a no-op when there are no items.
+        if ($detected === null) {
+            // The content.xml could not be read, so nothing is known about the iDevices:
+            // keep the existing columns rather than removing them all. A package with
+            // no gradable iDevice (an empty list) goes on, and its columns are removed
+            // below like any other removed iDevice.
             grade_item_manager::apply_category($instance);
             return $delta;
         }

@@ -62,7 +62,9 @@ page-local index the producer emits — which collides across pages. The `exelea
 
 - **Soft-delete on re-upload**: an iDevice that disappears in a re-upload has its row marked `deleted=1` (preserving
   grade history) and its gradebook column removed (`\mod_exelearning\grades\grade_sync::sync()`; `db/install.xml:56`). A re-appearing iDevice
-  keeps its original `itemnumber`.
+  keeps its original `itemnumber`. This includes a re-upload left with no gradable iDevice at all: every per-iDevice
+  column goes. A package whose `content.xml` cannot be read is different: nothing is known about its iDevices, so
+  `\mod_exelearning\local\package::detect_gradable_idevices()` returns `null` and the sync keeps the existing columns.
 - **Content-hash staleness detection (DEC-12-01)**: each row stores `contenthash` (sha1 of the iDevice content block,
   `db/install.xml:57`). An in-place options/scoring edit keeps the `objectid` but changes the hash; the sync flags it
   as `changed` (`\mod_exelearning\grades\grade_sync::sync()`) so the teacher can be warned that existing grades are now stale. Existing

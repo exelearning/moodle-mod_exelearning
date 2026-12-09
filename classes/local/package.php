@@ -113,12 +113,16 @@ class package {
      *   - contenthash string sha1 of the iDevice content block (detects an
      *                        in-place options edit; same objectid, new scoring).
      *
-     * @return \stdClass[]
+     * Returns null when content.xml cannot be read, so that a caller can tell an
+     * unreadable package (nothing is known about its iDevices) from one without
+     * gradable iDevices (an empty list).
+     *
+     * @return \stdClass[]|null
      */
-    public function detect_gradable_idevices(): array {
+    public function detect_gradable_idevices(): ?array {
         $xml = $this->read_content_xml();
         if ($xml === null || trim($xml) === '') {
-            return [];
+            return null;
         }
 
         // Primary path: parse with a real XML parser so the structure traversal

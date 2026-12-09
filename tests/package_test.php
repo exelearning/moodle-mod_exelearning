@@ -742,10 +742,10 @@ final class package_test extends advanced_testcase {
     }
 
     /**
-     * A package whose archive has no content.xml yields no gradable iDevices
-     * (and does not error).
+     * A package whose archive has no content.xml yields null, not an empty list:
+     * nothing is known about its iDevices (and it does not error).
      */
-    public function test_missing_content_xml_returns_empty(): void {
+    public function test_missing_content_xml_returns_null(): void {
         $this->resetAfterTest();
 
         $tmp = make_request_directory();
@@ -761,7 +761,7 @@ final class package_test extends advanced_testcase {
             'itemid' => 0, 'filepath' => '/', 'filename' => 'nocontent.elpx',
         ], $zippath);
 
-        $this->assertSame([], (new package($file))->detect_gradable_idevices());
+        $this->assertNull((new package($file))->detect_gradable_idevices());
     }
 
     /**
@@ -801,9 +801,10 @@ final class package_test extends advanced_testcase {
     }
 
     /**
-     * A corrupt (non-zip) package yields no gradable iDevices and does not throw.
+     * A corrupt (non-zip) package yields null (unreadable, not "no gradable
+     * iDevices") and does not throw.
      */
-    public function test_corrupt_package_returns_empty(): void {
+    public function test_corrupt_package_returns_null(): void {
         $this->resetAfterTest();
 
         $context = \context_system::instance();
@@ -816,7 +817,7 @@ final class package_test extends advanced_testcase {
         $result = (new package($file))->detect_gradable_idevices();
         // Moodle's zip packer reports "Not a zip archive." for the bad file.
         $this->assertDebuggingCalled();
-        $this->assertSame([], $result);
+        $this->assertNull($result);
     }
 
     /**

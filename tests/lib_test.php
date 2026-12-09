@@ -930,6 +930,55 @@ final class lib_test extends advanced_testcase {
     }
 
     /**
+     * A package that no longer has any gradable iDevice removes every per-iDevice
+     * column, like any other removal: the rows are soft-deleted, not dropped.
+     */
+    public function test_sync_removes_every_column_when_no_idevice_is_gradable(): void {
+        global $DB;
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([
+                ['idevice-tf-1', 'trueorfalse', 'First'],
+                ['idevice-guess-1', 'guess', 'Second'],
+            ]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $this->assertCount(2, $this->gradebook_column_names($instance));
+
+        $delta = $this->resync_with_package($instance, []);
+
+        $this->assertSame(['added' => 0, 'removed' => 2, 'changed' => 0, 'capped' => 0], $delta);
+        $this->assertSame([], $this->gradebook_column_names($instance));
+        $this->assertSame(2, $DB->count_records('exelearning_grade_item', ['exelearningid' => $instance->id, 'deleted' => 1]));
+    }
+
+    /**
+     * A package whose content.xml cannot be read says nothing about its iDevices:
+     * the sync keeps the existing columns instead of removing them.
+     */
+    public function test_sync_keeps_columns_when_the_package_cannot_be_read(): void {
+        global $DB;
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([['idevice-tf-1', 'trueorfalse', 'First']]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $context = \context_module::instance(get_coursemodule_from_instance('exelearning', $instance->id)->id);
+        $fs = get_file_storage();
+        $fs->delete_area_files($context->id, 'mod_exelearning', 'package');
+        $fs->create_file_from_string([
+            'contextid' => $context->id, 'component' => 'mod_exelearning', 'filearea' => 'package',
+            'itemid' => 0, 'filepath' => '/', 'filename' => 'corrupt.elpx',
+        ], 'not a zip archive');
+
+        $delta = exelearning_sync_grade_items($instance->id, $context->id);
+        // Moodle's zip packer reports the unreadable archive.
+        $this->assertDebuggingCalled();
+
+        $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0], $delta);
+        $this->assertCount(1, $this->gradebook_column_names($instance));
+        $this->assertSame(0, $DB->count_records('exelearning_grade_item', ['exelearningid' => $instance->id, 'deleted' => 1]));
+    }
+
+    /**
      * Two activities built from the same package (so with the same iDevice ids)
      * each get their own grade item rows. Syncing a changed package into one,
      * moving its items to a grade category, or switching its grading off leaves
