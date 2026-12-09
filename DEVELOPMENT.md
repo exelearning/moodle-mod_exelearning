@@ -99,7 +99,7 @@ make test-mutation ARGS="'mod_exelearning\local\zip_utils::is_safe_path'"
 `ARGS` goes to Infection unchanged: positional arguments are source files,
 directories, `Class::method` selectors or test files. The first run installs
 `pcov` in the container (as root) and downloads the pinned Infection PHAR to
-`vendor/infection-<version>.phar`, checking its SHA-256. Reports go to
+`vendor/infection-<version>.phar`; every run checks its SHA-256. Reports go to
 `build/infection/`:
 
 | File | Content |
@@ -154,7 +154,16 @@ CI shards in `.github/workflows/mutation.yml`.
   was mutated. `scripts/infection-bootstrap.php` (the bootstrap of that
   configuration only) loads the mutated file once and then restores the native
   wrapper. With it, a run with an unmutated replacement passes, and mutants are
-  killed by failing assertions, not by I/O warnings.
+  killed by failing assertions, not by I/O warnings. The workaround reads a
+  private property of Infection's interceptor, so it is tied to the pinned
+  version: when `file://` is wrapped by anything else, or the native wrapper
+  is not back afterwards, the bootstrap throws. PHPUnit then exits with an
+  error, which Infection counts as a *killed* mutant, so a broken harness
+  inflates the score instead of stopping the run; the `--noop` smoke check
+  in CI is what turns it into a failure. Run it locally after changing the
+  Infection version or the bootstrap:
+  `make test-mutation ARGS="--noop classes/grades/grade_recalculator.php tests/grademodel_test.php tests/grades_test.php"`
+  must report no killed mutant and no error.
 - **One thread.** Moodle has a single PHPUnit database and dataroot per site,
   and every test resets them, so parallel PHPUnit processes would corrupt each
   other's state. `threads` is 1; do not raise it with `--threads`. Parallelism
@@ -179,16 +188,28 @@ not credit some executed lines and Infection skips mutants on lines it believes
 are not covered; locally, pcov is faster but can report a few such mutants as
 *not covered*.
 
-- **Pull requests** that touch the mutated directories mutate only the changed
-  lines (`--git-diff-lines` against the base branch).
+A first, light job reads the diff before Moodle is installed and decides
+which shards run:
+
+- **Pull requests** that change PHP in the mutated directories mutate only the
+  changed lines (`--git-diff-lines` against the base branch). A pull request
+  that changes neither mutable code nor the mutation tooling skips the job.
+- **Smoke shard.** When a pull request changes the tooling (`infection.json5`,
+  the scripts under `scripts/` or the workflow), and on every scheduled or
+  manual run, a `smoke` shard runs `--noop` over `grade_recalculator.php`
+  with the two test files that cover it, which unpack real packages: no mutant
+  may be detected. A real run of the same file must then kill some.
 - **Every Monday**, and on **manual dispatch** without paths, it mutates the
   whole scope in five parallel shards (grading, tracking, package, manifest,
-  migration). A manual run with a space-separated list of paths runs only those.
+  migration). A manual run with a space-separated list of paths runs only
+  those; they must be plain relative paths.
 
 Escaped mutants show up as annotations. The job summary shows the metrics
 table, and the HTML, JSON and text reports are uploaded as an
-`infection-report-<shard>` artifact. Only an execution error fails the job, never a
-score.
+`infection-report-<shard>` artifact. No score fails the job. Infection
+failing, a failed smoke check or a missing report do. When a path or diff
+filter selects code that no test executes, Infection writes no report and
+exits successfully; the job reports that as a notice rather than a pass.
 
 ### Reading the results
 
@@ -215,21 +236,35 @@ assertions on internals just to kill it. Rerun the file with
 ### Cost and baseline
 
 Measured locally (Docker Desktop on macOS, Moodle 5.0.7, PHP 8.3, pcov, one
-thread). Expect different figures on other machines and in CI:
+thread) while other containers kept the host busy (load average 20 to 60), so
+treat the times as upper bounds; CI figures will differ:
 
-| Run | Mutants | Killed | Escaped | Not covered | Covered-code MSI | Time |
-| --- | --- | --- | --- | --- | --- | --- |
-| `classes/grades` + `classes/completion` | 417 | 275 | 142 | 0 | 66% | 1 h 33 min |
-| `grade_recalculator.php` + `completion_validator.php`, after the new tests | 79 | 64 | 15 | 0 | 81% | 9 min |
+| Run | Mutants | Killed | Escaped | Not covered | Timed out | Covered-code MSI | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `classes/grades` + `classes/completion` | 417 | 275 | 142 | 0 | 0 | 66% | 1 h 33 min |
+| `grade_recalculator.php` + `completion_validator.php`, after their new tests | 79 | 64 | 15 | 0 | 0 | 81% | 9 min |
+| `grade_sync.php` + `grade_item_manager.php`, before their new tests | 311 | 195 | 116 | 0 | 0 | 62.7% | 1 h 55 min |
+| `grade_sync.php` + `grade_item_manager.php`, after their new tests | 311 | 216 | 95 | 0 | 0 | 69.5% | 1 h 12 min |
+| Smoke check, `--noop` (CI `smoke` shard) | 54 | 0 | 53 | 0 | 1 | 0% | 23 min |
+| Smoke check, real run | 53 | 38 | 15 | 0 | 0 | 71.7% | 5 min |
 
 Each run starts with the plugin's whole suite under coverage (about 6 minutes
 here), then spends roughly 2 to 15 seconds per mutant, depending on how many
-tests cover the mutated line. Most escaped mutants in the grading shard are in
-`grade_sync.php` (82) and `grade_item_manager.php` (34). The remaining ones in
-`grade_recalculator.php` are equivalent: defaults for columns that every
-instance row has, redundant casts, and a `continue` that may become `break`
-because no later item would be published. The other shards were not run in full
-locally; the whole scope has about 1,970 mutants, which is why CI splits it.
+tests cover the mutated line. Killed mutants stop at the first failing test,
+so a `--noop` run, where every mutant escapes, is the slowest per mutant. One
+more `grade_sync.php` mutant (the `exelearningid` filter on the existing rows)
+is killed by a test tightened after the last run; that was checked by applying
+the mutation by hand. Most of the rest are equivalent: defaults for columns
+every instance row has (`?? 100`), redundant casts, the wording of a debugging
+message, and filters that cannot change the result (`itemtype` and `courseid`
+next to `itemmodule` and `iteminstance`). Two groups are real gaps, left for a
+later pull request: the teacher warning when the gradable set changes under
+existing attempts (`grade_sync::warn_if_stale()`), and the overall column's
+sanitised name and pass grade in `grade_item_manager::update_item()`. The
+remaining ones in `grade_recalculator.php` are equivalent as well, including a
+`continue` that may become `break` because no later item would be published.
+The other shards were not run in full locally; the whole scope has about 1,970
+mutants, which is why CI splits it.
 
 To raise the score gradually: review the escaped mutants of each file in the
 pull request that touches it (CI already annotates them), cover the
