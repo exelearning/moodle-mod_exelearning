@@ -1,8 +1,13 @@
 name: Mutation testing
 
 # Infection mutation testing (DEVELOPMENT.md#mutation-testing). Report-only: no
-# minimum MSI gates anything until a baseline has been agreed.
+# score gates anything, but a run that writes no report, or a failed smoke
+# check, fails the job.
 #  - Pull requests that touch the mutated source mutate only their changed lines.
+#  - When a pull request changes the mutation tooling, and on every weekly or
+#    manual run, a smoke shard checks the harness: a --noop run must detect no
+#    mutant (tests judge mutants by assertions only, ZIP tests included) and a
+#    real run of a small file must kill some.
 #  - The weekly schedule, and a manual run without paths, mutate the whole
 #    configured scope split into parallel shards: each shard is its own runner
 #    and Moodle database, so the single-thread rule per database still holds.
@@ -37,8 +42,57 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Decides what to run before anything expensive is installed.
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.scope.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          INPUT_PATHS: ${{ inputs.paths }}
+        run: |
+          set -f  # paths are split into words below, never globbed
+          shards='"grading","tracking","package","manifest","migration"'
+          smoke=true
+          if [ "$EVENT" = "pull_request" ]; then
+            base="origin/${BASE_REF}...HEAD"
+            source=$(git diff --name-only --diff-filter=AM "$base" -- \
+              'classes/completion/*.php' 'classes/grades/*.php' 'classes/local/*.php')
+            tooling=$(git diff --name-only "$base" -- infection.json5 scripts/mutation-test.sh \
+              scripts/infection-autoload.php scripts/infection-bootstrap.php .github/workflows/mutation.yml)
+            shards=${source:+'"selected"'}
+            [ -n "$tooling" ] || smoke=false
+          elif [ -n "$INPUT_PATHS" ]; then
+            # The paths reach Infection as arguments: plain relative paths only.
+            for p in $INPUT_PATHS; do
+              case "$p" in
+                -* | *[!A-Za-z0-9_./-]*)
+                  echo "::error::Unsupported path: $p"
+                  exit 1
+                  ;;
+              esac
+            done
+            shards='"selected"'
+          fi
+          [ "$smoke" = false ] || shards='"smoke"'"${shards:+,$shards}"
+          echo "shards=[$shards]" >> "$GITHUB_OUTPUT"
+          if [ -z "$shards" ]; then
+            echo "No mutable PHP source or mutation tooling changed: nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   infection:
     name: infection (${{ matrix.shard }})
+    needs: scope
+    if: needs.scope.outputs.shards != '[]'
     runs-on: ubuntu-22.04
     # Escaped mutants rerun every covering test; GitHub caps a job at 360 minutes.
     timeout-minutes: 330
@@ -46,7 +100,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.paths == '')) && '["grading", "tracking", "package", "manifest", "migration"]' || '["selected"]') }}
+        shard: ${{ fromJSON(needs.scope.outputs.shards) }}
 
     services:
       postgres:
@@ -96,7 +150,24 @@ jobs:
           DB: pgsql
           MOODLE_BRANCH: MOODLE_500_STABLE
 
+      # A --noop mutant changes nothing, so every one must escape: a detected one
+      # means something other than an assertion failed, such as the file://
+      # workaround in scripts/infection-bootstrap.php. A failing bootstrap makes
+      # PHPUnit exit with an error, which Infection counts as a kill.
+      - name: Smoke check
+        if: matrix.shard == 'smoke'
+        working-directory: moodle/mod/exelearning
+        run: |
+          set -- classes/grades/grade_recalculator.php tests/grademodel_test.php tests/grades_test.php
+          sh scripts/mutation-test.sh --no-progress --noop "$@"
+          jq -e '.stats | .totalMutantsCount > 0 and .killedCount == 0 and .errorCount == 0' build/infection/summary.json \
+            || { echo "::error::--noop mutants were detected: something other than assertions fails the tests."; exit 1; }
+          sh scripts/mutation-test.sh --no-progress "$@"
+          jq -e '.stats.killedCount > 0' build/infection/summary.json \
+            || { echo "::error::The smoke run killed no mutant."; exit 1; }
+
       - name: Run Infection
+        if: matrix.shard != 'smoke'
         # moodle-plugin-ci copies the plugin, .git included, to moodle/mod/exelearning.
         working-directory: moodle/mod/exelearning
         env:
@@ -105,7 +176,7 @@ jobs:
           PATHS: ${{ inputs.paths }}
           SHARD: ${{ matrix.shard }}
         run: |
-          set -f
+          set -f -o pipefail
           # Shards of the scope in infection.json5, sized to similar run times.
           case "$SHARD" in
             grading) PATHS="classes/grades classes/completion" ;;
@@ -121,7 +192,18 @@ jobs:
             # shellcheck disable=SC2086
             set -- $PATHS
           fi
-          sh scripts/mutation-test.sh --no-progress --logger-github=true "$@"
+          sh scripts/mutation-test.sh --no-progress --logger-github=true "$@" | tee "$RUNNER_TEMP/infection.out"
+          # With a path or diff filter that no test executes, Infection exits 0
+          # without a report: say so, and fail on any other missing report.
+          if [ ! -s build/infection/summary.json ]; then
+            if grep -q 'No source code from the diff was executed' "$RUNNER_TEMP/infection.out"; then
+              echo "::notice::No test executes the selected code: nothing was mutated."
+              echo "No test executes the selected code: nothing was mutated." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::Infection wrote no summary."
+              exit 1
+            fi
+          fi
 
       - name: Job summary
         if: ${{ !cancelled() }}
