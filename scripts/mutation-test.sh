@@ -33,15 +33,15 @@ fi
 if [ ! -f "$PHAR" ]; then
     echo "[mutation] downloading Infection $INFECTION_VERSION..."
     mkdir -p "$(dirname "$PHAR")"
-    curl -fsSL -o "$PHAR.tmp" \
+    curl -fsSL -o "$PHAR" \
         "https://github.com/infection/infection/releases/download/$INFECTION_VERSION/infection.phar"
-    echo "$INFECTION_SHA256  $PHAR.tmp" | sha256sum -c - >/dev/null || {
-        rm -f "$PHAR.tmp"
-        echo "[mutation] checksum mismatch for the Infection PHAR." >&2
-        exit 1
-    }
-    mv "$PHAR.tmp" "$PHAR"
 fi
+# Checked on every run, not only after a download.
+echo "$INFECTION_SHA256  $PHAR" | sha256sum -c - >/dev/null || {
+    rm -f "$PHAR"
+    echo "[mutation] checksum mismatch for the Infection PHAR; removed it, run again to download it." >&2
+    exit 1
+}
 
 # Moodle writes a plugin-only PHPUnit configuration (<plugin>/phpunit.xml) whose
 # suite is just this plugin's tests. Infection must use it: it replaces the
