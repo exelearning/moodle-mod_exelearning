@@ -4,13 +4,14 @@ name: Mutation testing
 # score gates anything, but a run that writes no report, or a failed smoke
 # check, fails the job.
 #  - Pull requests that touch the mutated source mutate only their changed lines.
-#  - When a pull request changes the mutation tooling, and on every weekly or
-#    manual run, a smoke shard checks the harness: a --noop run must detect no
-#    mutant (tests judge mutants by assertions only, ZIP tests included) and a
-#    real run of a small file must kill some.
-#  - The weekly schedule, and a manual run without paths, mutate the whole
-#    configured scope split into parallel shards: each shard is its own runner
-#    and Moodle database, so the single-thread rule per database still holds.
+#  - When a pull request changes the mutation tooling, and on every manual
+#    run, a smoke shard checks the harness: a --noop run must detect no mutant
+#    (tests judge mutants by assertions only, ZIP tests included) and a real
+#    run of a small file must kill some.
+#  - A manual run without paths mutates the whole configured scope split into
+#    parallel shards: each shard is its own runner and Moodle database, so the
+#    single-thread rule per database still holds. There is no schedule: the
+#    code only changes through pull requests, which are already mutated.
 #  - A manual run with paths mutates only those paths.
 on:
   pull_request:
@@ -23,8 +24,6 @@ on:
       - 'scripts/infection-autoload.php'
       - 'scripts/infection-bootstrap.php'
       - '.github/workflows/mutation.yml'
-  schedule:
-    - cron: '0 3 * * 1'
   workflow_dispatch:
     inputs:
       paths:
@@ -38,7 +37,8 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   # Grouped by event, and only pull request runs cancel each other: a manual
-  # dispatch must not cancel the weekly baseline on main, or the reverse.
+  # dispatch must not cancel a pull request run on the same branch, or the
+  # reverse.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -61,7 +61,7 @@ jobs:
           INPUT_PATHS: ${{ inputs.paths }}
         run: |
           set -f  # paths are split into words below, never globbed
-          # Weekly shards of the infection.json5 scope, sized to similar run times.
+          # Shards of the full infection.json5 scope, sized to similar run times.
           shards=$(jq -nc '[
             {name: "grading", paths: "classes/grades classes/completion"},
             {name: "tracking", paths: "classes/local/track.php classes/local/tracking_endpoint.php classes/local/attempts.php"},
@@ -69,7 +69,7 @@ jobs:
             {name: "manifest", paths: "classes/local/package.php"},
             {name: "migration", paths: "classes/local/migration"}
           ]')
-          # Every file Infection mutates must be in a shard, or the weekly run
+          # Every file Infection mutates must be in a shard, or a full run
           # would skip it. Excludes match like Infection's: substrings of the
           # path below the source directory.
           excludes=$(grep -v '^ *//' infection.json5 | jq -r '.source.excludes[]')
@@ -78,7 +78,7 @@ jobs:
           for f in $(git ls-files 'classes/completion/*.php' 'classes/grades/*.php' 'classes/local/*.php'); do
             for e in $excludes; do case "${f#classes/*/}" in *"$e"*) continue 2 ;; esac; done
             for p in $sharded; do case "$f" in "$p" | "$p"/*) continue 2 ;; esac; done
-            echo "::error file=$f::Infection mutates this file, but no weekly shard includes it."
+            echo "::error file=$f::Infection mutates this file, but no shard of the full run includes it."
             unsharded=1
           done
           [ "$unsharded" = 0 ] || exit 1

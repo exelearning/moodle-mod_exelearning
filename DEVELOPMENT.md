@@ -163,7 +163,8 @@ CI shards in `.github/workflows/mutation.yml`.
   in CI is what turns it into a failure. Run it locally after changing the
   Infection version or the bootstrap:
   `make test-mutation ARGS="--noop classes/grades/grade_recalculator.php tests/grademodel_test.php tests/grades_test.php"`
-  must report no killed mutant and no error.
+  must report every mutant escaped (or timed out): none killed, errored or
+  not covered.
 - **One thread.** Moodle has a single PHPUnit database and dataroot per site,
   and every test resets them, so parallel PHPUnit processes would corrupt each
   other's state. `threads` is 1; do not raise it with `--threads`. Parallelism
@@ -195,19 +196,19 @@ which shards run:
   changed lines (`--git-diff-lines` against the base branch). A pull request
   that changes neither mutable code nor the mutation tooling skips the job.
 - **Smoke shard.** When a pull request changes the tooling (`infection.json5`,
-  the scripts under `scripts/` or the workflow), and on every scheduled or
-  manual run, a `smoke` shard runs `--noop` over `grade_recalculator.php`
-  with the two test files that cover it, which unpack real packages: every
-  mutant must run and escape (timeouts allowed, as they depend on the runner),
-  none detected, uncovered or skipped. A real run of the same file must then
-  kill some.
-- **Every Monday**, and on **manual dispatch** without paths, it mutates the
-  whole scope in five parallel shards (grading, tracking, package, manifest,
-  migration). The shards are defined in the first job, which fails when a
-  file that `infection.json5` mutates belongs to none of them, so a new class
-  cannot silently drop out of the weekly run. A manual run with a
-  space-separated list of paths runs only those; they must be plain relative
-  paths.
+  the scripts under `scripts/` or the workflow), and on every manual run, a
+  `smoke` shard runs `--noop` over `grade_recalculator.php` with the two test
+  files that cover it, which unpack real packages: every mutant must run and
+  escape (timeouts allowed, as they depend on the runner), none detected,
+  uncovered or skipped. A real run of the same file must then kill some.
+- **Manual dispatch** without paths mutates the whole scope in five parallel
+  shards (grading, tracking, package, manifest, migration). The shards are
+  defined in the first job, which fails when a file that `infection.json5`
+  mutates belongs to none of them, so a new class cannot silently drop out of
+  a full run. A manual run with a space-separated list of paths runs only
+  those; they must be plain relative paths. There is no scheduled run: code
+  only reaches `main` through pull requests, which are already mutated, so a
+  full run is worth its cost only to take a new baseline.
 - **Pull requests that only change tests** do not trigger the workflow. To see
   whether they kill the mutants they target, run it on their branch with the
   source files those tests cover, from the Actions tab or with
@@ -280,7 +281,7 @@ mutants, which is why CI splits it.
 To raise the score gradually: review the escaped mutants of each file in the
 pull request that touches it (CI already annotates them), cover the
 *not covered* ones in grading and tracking first, and introduce
-`minCoveredMsi` only once a few scheduled runs show a stable figure, set
+`minCoveredMsi` only once a few full manual runs show a stable figure, set
 slightly below that figure so that it catches regressions.
 
 ## Behat
