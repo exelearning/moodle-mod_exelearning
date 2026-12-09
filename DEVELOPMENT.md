@@ -197,12 +197,23 @@ which shards run:
 - **Smoke shard.** When a pull request changes the tooling (`infection.json5`,
   the scripts under `scripts/` or the workflow), and on every scheduled or
   manual run, a `smoke` shard runs `--noop` over `grade_recalculator.php`
-  with the two test files that cover it, which unpack real packages: no mutant
-  may be detected. A real run of the same file must then kill some.
+  with the two test files that cover it, which unpack real packages: every
+  mutant must run and escape (timeouts allowed, as they depend on the runner),
+  none detected, uncovered or skipped. A real run of the same file must then
+  kill some.
 - **Every Monday**, and on **manual dispatch** without paths, it mutates the
   whole scope in five parallel shards (grading, tracking, package, manifest,
-  migration). A manual run with a space-separated list of paths runs only
-  those; they must be plain relative paths.
+  migration). The shards are defined in the first job, which fails when a
+  file that `infection.json5` mutates belongs to none of them, so a new class
+  cannot silently drop out of the weekly run. A manual run with a
+  space-separated list of paths runs only those; they must be plain relative
+  paths.
+- **Pull requests that only change tests** do not trigger the workflow. To see
+  whether they kill the mutants they target, run it on their branch with the
+  source files those tests cover, from the Actions tab or with
+  `gh workflow run mutation.yml --ref <branch> -f paths="classes/grades/grade_sync.php"`.
+  This needs the branch in this repository; for a fork, run
+  `make test-mutation` locally on the same paths.
 
 Escaped mutants show up as annotations. The job summary shows the metrics
 table, and the HTML, JSON and text reports are uploaded as an
