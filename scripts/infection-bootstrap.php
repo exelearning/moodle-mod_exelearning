@@ -39,15 +39,30 @@
 // Moodle is not loaded yet: this file is what loads it.
 require_once(__DIR__ . '/../../../lib/phpunit/bootstrap.php');
 
-// Scoped class name of the interceptor inside the pinned Infection PHAR.
-$interceptor = 'Infected\Infection\StreamWrapper\IncludeInterceptor';
-if (class_exists($interceptor, false)) {
-    // The interceptor keeps the intercepted path in a private static property;
-    // the pinned Infection version (see Makefile) is what makes this safe.
+// Infection serves file:// through its userspace wrapper only in mutant runs;
+// its initial coverage run uses PHP's own wrapper and needs nothing here.
+$filewrapper = static function (): string {
+    $handle = fopen(__FILE__, 'r');
+    $type = stream_get_meta_data($handle)['wrapper_type'];
+    fclose($handle);
+    return $type;
+};
+if ($filewrapper() !== 'plainfile') {
+    // Scoped class name of the interceptor inside the pinned Infection PHAR
+    // (scripts/mutation-test.sh). Any mismatch must stop the run loudly: without
+    // this step every ZIP test fails and counts as a killed mutant.
+    $interceptor = 'Infected\Infection\StreamWrapper\IncludeInterceptor';
+    if (!class_exists($interceptor, false) || !property_exists($interceptor, 'intercept')) {
+        throw new RuntimeException("file:// is wrapped, but not by {$interceptor}; check the pinned Infection version.");
+    }
+    // The interceptor keeps the intercepted path in a private static property.
     $mutatedfile = (new ReflectionProperty($interceptor, 'intercept'))->getValue();
     if (!is_string($mutatedfile) || !is_file($mutatedfile)) {
         throw new RuntimeException('Infection interceptor exposes no file to mutate; check the pinned Infection version.');
     }
     require_once($mutatedfile);
     $interceptor::disable();
+    if ($filewrapper() !== 'plainfile') {
+        throw new RuntimeException('The native file:// wrapper was not restored after loading the mutant.');
+    }
 }
