@@ -105,25 +105,11 @@ final class grade_sync {
         // reported as a confusing "extra grade" (DEC-25-01). Completion-by-grade keeps
         // working the Moodle-native way: the teacher points completiongradeitemnumber
         // at a per-iDevice item (workshop model), or uses OVERALL mode to complete on
-        // passing the activity as a whole (DEC-0-10).
-        if ($grademodel === EXELEARNING_GRADEMODEL_OVERALL) {
-            // Overall only: the gradebook shows a single aggregated column (SCORM-style).
-            // Model switches create a fresh column (DEC-25-01); existing visibility belongs to the teacher.
-            grade_item_manager::update_item($instance);
-        } else {
-            // Per iDevice (default): no overall column at all. Delete any overall left
-            // over from a previous sync or from the legacy hidden-stub model (DEC-25-01).
-            grade_update(
-                'mod/exelearning',
-                $instance->course,
-                'mod',
-                'exelearning',
-                $instance->id,
-                0,
-                null,
-                ['deleted' => true]
-            );
-        }
+        // passing the activity as a whole (DEC-0-10). update_item() creates or updates
+        // the overall column in OVERALL mode (model switches create a fresh column;
+        // existing visibility belongs to the teacher), and in PERITEM mode deletes any
+        // overall left over from a previous sync or from the legacy hidden-stub model.
+        grade_item_manager::update_item($instance);
 
         // Detection.
         $detected = (new package($elpx))->detect_gradable_idevices();
