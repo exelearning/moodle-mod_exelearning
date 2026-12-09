@@ -61,7 +61,28 @@ jobs:
           INPUT_PATHS: ${{ inputs.paths }}
         run: |
           set -f  # paths are split into words below, never globbed
-          shards='"grading","tracking","package","manifest","migration"'
+          # Weekly shards of the infection.json5 scope, sized to similar run times.
+          shards=$(jq -nc '[
+            {name: "grading", paths: "classes/grades classes/completion"},
+            {name: "tracking", paths: "classes/local/track.php classes/local/tracking_endpoint.php classes/local/attempts.php"},
+            {name: "package", paths: "classes/local/package_manager.php classes/local/zip_utils.php"},
+            {name: "manifest", paths: "classes/local/package.php"},
+            {name: "migration", paths: "classes/local/migration"}
+          ]')
+          # Every file Infection mutates must be in a shard, or the weekly run
+          # would skip it. Excludes match like Infection's: substrings of the
+          # path below the source directory.
+          excludes=$(grep -v '^ *//' infection.json5 | jq -r '.source.excludes[]')
+          sharded=$(jq -r '.[].paths' <<< "$shards")
+          unsharded=0
+          for f in $(git ls-files 'classes/completion/*.php' 'classes/grades/*.php' 'classes/local/*.php'); do
+            for e in $excludes; do case "${f#classes/*/}" in *"$e"*) continue 2 ;; esac; done
+            for p in $sharded; do case "$f" in "$p" | "$p"/*) continue 2 ;; esac; done
+            echo "::error file=$f::Infection mutates this file, but no weekly shard includes it."
+            unsharded=1
+          done
+          [ "$unsharded" = 0 ] || exit 1
+
           smoke=true
           if [ "$EVENT" = "pull_request" ]; then
             base="origin/${BASE_REF}...HEAD"
@@ -69,7 +90,9 @@ jobs:
               'classes/completion/*.php' 'classes/grades/*.php' 'classes/local/*.php')
             tooling=$(git diff --name-only "$base" -- infection.json5 scripts/mutation-test.sh \
               scripts/infection-autoload.php scripts/infection-bootstrap.php .github/workflows/mutation.yml)
-            shards=${source:+'"selected"'}
+            # The selected shard mutates the changed lines (--git-diff-lines).
+            shards='[]'
+            [ -z "$source" ] || shards='[{"name": "selected", "paths": ""}]'
             [ -n "$tooling" ] || smoke=false
           elif [ -n "$INPUT_PATHS" ]; then
             # The paths reach Infection as arguments: plain relative paths only.
@@ -81,16 +104,16 @@ jobs:
                   ;;
               esac
             done
-            shards='"selected"'
+            shards=$(jq -nc --arg paths "$INPUT_PATHS" '[{name: "selected", paths: $paths}]')
           fi
-          [ "$smoke" = false ] || shards='"smoke"'"${shards:+,$shards}"
-          echo "shards=[$shards]" >> "$GITHUB_OUTPUT"
-          if [ -z "$shards" ]; then
+          [ "$smoke" = false ] || shards=$(jq -c '[{name: "smoke", paths: ""}] + .' <<< "$shards")
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          if [ "$shards" = '[]' ]; then
             echo "No mutable PHP source or mutation tooling changed: nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   infection:
-    name: infection (${{ matrix.shard }})
+    name: infection (${{ matrix.shard.name }})
     needs: scope
     if: needs.scope.outputs.shards != '[]'
     runs-on: ubuntu-22.04
@@ -150,41 +173,34 @@ jobs:
           DB: pgsql
           MOODLE_BRANCH: MOODLE_500_STABLE
 
-      # A --noop mutant changes nothing, so every one must escape: a detected one
-      # means something other than an assertion failed, such as the file://
-      # workaround in scripts/infection-bootstrap.php. A failing bootstrap makes
-      # PHPUnit exit with an error, which Infection counts as a kill.
+      # A --noop mutant changes nothing, so every one must run and escape: a
+      # detected one means something other than an assertion failed, such as the
+      # file:// workaround in scripts/infection-bootstrap.php (a failing
+      # bootstrap makes PHPUnit exit with an error, which Infection counts as a
+      # kill), and an uncovered or skipped one means the tests did not run it.
+      # Timeouts are allowed: they count as escaped and depend on the runner.
       - name: Smoke check
-        if: matrix.shard == 'smoke'
+        if: matrix.shard.name == 'smoke'
         working-directory: moodle/mod/exelearning
         run: |
           set -- classes/grades/grade_recalculator.php tests/grademodel_test.php tests/grades_test.php
           sh scripts/mutation-test.sh --no-progress --noop "$@"
-          jq -e '.stats | .totalMutantsCount > 0 and .killedCount == 0 and .errorCount == 0' build/infection/summary.json \
-            || { echo "::error::--noop mutants were detected: something other than assertions fails the tests."; exit 1; }
+          jq -e '.stats | .escapedCount > 0 and .escapedCount + .timeOutCount == .totalMutantsCount' build/infection/summary.json \
+            || { echo "::error::Not every --noop mutant ran and escaped: something other than assertions decides the result."; exit 1; }
           sh scripts/mutation-test.sh --no-progress "$@"
           jq -e '.stats.killedCount > 0' build/infection/summary.json \
             || { echo "::error::The smoke run killed no mutant."; exit 1; }
 
       - name: Run Infection
-        if: matrix.shard != 'smoke'
+        if: matrix.shard.name != 'smoke'
         # moodle-plugin-ci copies the plugin, .git included, to moodle/mod/exelearning.
         working-directory: moodle/mod/exelearning
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-          PATHS: ${{ inputs.paths }}
-          SHARD: ${{ matrix.shard }}
+          PATHS: ${{ matrix.shard.paths }}
         run: |
           set -f -o pipefail
-          # Shards of the scope in infection.json5, sized to similar run times.
-          case "$SHARD" in
-            grading) PATHS="classes/grades classes/completion" ;;
-            tracking) PATHS="classes/local/track.php classes/local/tracking_endpoint.php classes/local/attempts.php" ;;
-            package) PATHS="classes/local/package_manager.php classes/local/zip_utils.php" ;;
-            manifest) PATHS="classes/local/package.php" ;;
-            migration) PATHS="classes/local/migration" ;;
-          esac
           if [ "$EVENT" = "pull_request" ]; then
             set -- --git-diff-lines --git-diff-base="origin/$BASE_REF"
           else
@@ -209,7 +225,7 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: moodle/mod/exelearning
         env:
-          SHARD: ${{ matrix.shard }}
+          SHARD: ${{ matrix.shard.name }}
         run: |
           f=build/infection/summary.json
           if [ ! -f "$f" ]; then
@@ -242,7 +258,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: infection-report-${{ matrix.shard }}
+          name: infection-report-${{ matrix.shard.name }}
           path: |
             moodle/mod/exelearning/build/infection/*.html
             moodle/mod/exelearning/build/infection/*.json
