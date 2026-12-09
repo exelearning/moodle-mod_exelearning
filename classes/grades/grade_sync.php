@@ -167,6 +167,8 @@ final class grade_sync {
         // Labels shared by several columns (same page and same title, or no title and
         // same type) get the stable itemnumber, so a teacher can tell them apart.
         $labelcount = [];
+        $unique = [];
+        $repeated = 0;
         foreach ($detected as $d) {
             // Clamp the package-controlled identifiers to their column widths before
             // they are used as the $existing lookup key or written to the DB, so an
@@ -178,8 +180,25 @@ final class grade_sync {
             $d->pageid      = ($d->pageid === null)
                 ? null
                 : core_text::substr((string) $d->pageid, 0, 191);
+            // One row per objectid (unique index exelearningid + objectid): when an id
+            // repeats, in content.xml or only once clamped, the first iDevice keeps
+            // it. Inserting the repeat would throw mid-sync, as above.
+            if (isset($unique[$d->objectid])) {
+                $repeated++;
+                continue;
+            }
+            $unique[$d->objectid] = $d;
             $label = grade_item_manager::format_name($instance, $d);
             $labelcount[$label] = ($labelcount[$label] ?? 0) + 1;
+        }
+        $detected = $unique;
+        if ($repeated > 0) {
+            debugging(
+                'mod_exelearning: ' . $repeated . ' gradable iDevice(s) repeat the id of an earlier '
+                    . 'one (possibly once clamped to 191 characters); only the first is registered '
+                    . 'as a gradebook column.',
+                DEBUG_DEVELOPER
+            );
         }
 
         $seen = [];

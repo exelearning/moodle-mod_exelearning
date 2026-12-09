@@ -65,6 +65,9 @@ page-local index the producer emits — which collides across pages. The `exelea
   keeps its original `itemnumber`. This includes a re-upload left with no gradable iDevice at all: every per-iDevice
   column goes. A package whose `content.xml` cannot be read is different: nothing is known about its iDevices, so
   `\mod_exelearning\local\package::detect_gradable_idevices()` returns `null` and the sync keeps the existing columns.
+- **Repeated ids**: the UNIQUE index allows one row per `objectid`. When two iDevices share an id, in `content.xml` or
+  only once clamped to 191 characters, the first one is registered and the rest are skipped with a developer
+  `debugging()` warning, instead of the sync failing.
 - **Content-hash staleness detection (DEC-12-01)**: each row stores `contenthash` (sha1 of the iDevice content block,
   `db/install.xml:57`). An in-place options/scoring edit keeps the `objectid` but changes the hash; the sync flags it
   as `changed` (`\mod_exelearning\grades\grade_sync::sync()`) so the teacher can be warned that existing grades are now stale. Existing

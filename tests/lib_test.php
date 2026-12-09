@@ -979,6 +979,51 @@ final class lib_test extends advanced_testcase {
     }
 
     /**
+     * Two iDevices with the same id in content.xml would need two rows with the same
+     * objectid, which the unique index refuses: the first one is registered and the
+     * repeat is skipped with a developer warning, instead of the sync failing.
+     */
+    public function test_sync_registers_a_repeated_idevice_id_once(): void {
+        global $DB;
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([
+                ['idevice-dup', 'trueorfalse', 'First'],
+                ['idevice-dup', 'guess', 'Repeat'],
+            ]),
+            'name' => 'Unit',
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $this->assertDebuggingCalled();
+
+        $rows = $DB->get_records('exelearning_grade_item', ['exelearningid' => $instance->id]);
+        $this->assertCount(1, $rows);
+        $this->assertSame('trueorfalse', reset($rows)->idevicetype);
+        $this->assertSame(['Unit · Page 1 · First'], array_values($this->gradebook_column_names($instance)));
+    }
+
+    /**
+     * Ids longer than the objectid column are clamped to it, so two ids that only
+     * differ after the limit become the same id: registered once, as above.
+     */
+    public function test_sync_registers_ids_equal_after_clamping_once(): void {
+        global $DB;
+        $prefix = str_repeat('a', 191);
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([
+                [$prefix . '1', 'trueorfalse', 'First'],
+                [$prefix . '2', 'guess', 'Second'],
+            ]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $this->assertDebuggingCalled();
+
+        $rows = $DB->get_records('exelearning_grade_item', ['exelearningid' => $instance->id]);
+        $this->assertCount(1, $rows);
+        $this->assertSame($prefix, reset($rows)->objectid);
+        $this->assertCount(1, $this->gradebook_column_names($instance));
+    }
+
+    /**
      * Two activities built from the same package (so with the same iDevice ids)
      * each get their own grade item rows. Syncing a changed package into one,
      * moving its items to a grade category, or switching its grading off leaves
