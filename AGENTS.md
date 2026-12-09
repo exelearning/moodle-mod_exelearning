@@ -61,6 +61,7 @@ provide general examples and do not override code or official documentation.
 | [changelog](.agents/skills/changelog/SKILL.md) | Draft changelog entries from merged PRs |
 | [moodle-phpunit-testing](.agents/skills/moodle-phpunit-testing/SKILL.md) | PHPUnit patterns, using this project's harness |
 | [moodle-amd-javascript](.agents/skills/moodle-amd-javascript/SKILL.md) | Moodle AMD, not the tracker or upstream editor |
+| [mutation-testing](.agents/skills/mutation-testing/SKILL.md) | Infection runs, local or manual CI, and escaped mutants |
 | [github-actions-hardening](.agents/skills/github-actions-hardening/SKILL.md) | Author or review workflows and permissions |
 
 Before using external examples, read the compatibility limits in
