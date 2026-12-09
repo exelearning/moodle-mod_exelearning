@@ -981,7 +981,8 @@ final class lib_test extends advanced_testcase {
     /**
      * Two iDevices with the same id in content.xml would need two rows with the same
      * objectid, which the unique index refuses: the first one is registered and the
-     * repeat is skipped with a developer warning, instead of the sync failing.
+     * repeat is skipped with a developer warning, instead of the sync failing. The
+     * iDevices after the repeat are still registered.
      */
     public function test_sync_registers_a_repeated_idevice_id_once(): void {
         global $DB;
@@ -989,16 +990,24 @@ final class lib_test extends advanced_testcase {
             'packagefilepath' => $this->make_titled_package([
                 ['idevice-dup', 'trueorfalse', 'First'],
                 ['idevice-dup', 'guess', 'Repeat'],
+                ['idevice-after', 'form', 'After'],
             ]),
             'name' => 'Unit',
             'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
         ]);
         $this->assertDebuggingCalled();
 
-        $rows = $DB->get_records('exelearning_grade_item', ['exelearningid' => $instance->id]);
-        $this->assertCount(1, $rows);
-        $this->assertSame('trueorfalse', reset($rows)->idevicetype);
-        $this->assertSame(['Unit · Page 1 · First'], array_values($this->gradebook_column_names($instance)));
+        $types = $DB->get_records_menu(
+            'exelearning_grade_item',
+            ['exelearningid' => $instance->id],
+            '',
+            'objectid, idevicetype'
+        );
+        $this->assertSame(['idevice-dup' => 'trueorfalse', 'idevice-after' => 'form'], $types);
+        $this->assertSame(
+            ['Unit · Page 1 · First', 'Unit · Page 1 · After'],
+            array_values($this->gradebook_column_names($instance))
+        );
     }
 
     /**
