@@ -31,8 +31,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # Grouped by event, and only pull request runs cancel each other: a manual
+  # dispatch must not cancel the weekly baseline on main, or the reverse.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   infection:
@@ -70,14 +72,15 @@ jobs:
           persist-credentials: false
 
       # One representative cell of the CI matrix (Moodle 5.0, PHP 8.3, PostgreSQL),
-      # the same one that produces coverage. Infection 0.35 needs PHP >= 8.3. pcov
-      # matches the local Docker environment.
+      # the same one that produces coverage. Infection 0.35 needs PHP >= 8.3.
+      # xdebug, as in ci.yml's coverage cell: pcov misses some executed lines,
+      # and Infection skips the mutants on lines it believes are not covered.
       - name: Setup PHP 8.3
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
           ini-values: max_input_vars=5000
-          coverage: pcov
+          coverage: xdebug
 
       - name: Initialise moodle-plugin-ci
         run: |

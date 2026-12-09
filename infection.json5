@@ -16,13 +16,18 @@
             "editor_paths.php",
             "embedded_editor_source_resolver.php",
             "idevice_types.php",
-            "scorm",
+            // Excludes match as substrings of the path: the trailing slash keeps
+            // migration/source/exescorm_source.php in scope.
+            "scorm/",
             "styles_service.php",
             "urls.php"
         ]
     },
     // Each mutant boots Moodle and resets its test database between tests.
     "timeout": 120,
+    // A mutant that only runs out of time has not been caught by an assertion:
+    // report it as escaped so it stays visible.
+    "timeoutsAsEscaped": true,
     // Moodle has one PHPUnit database and dataroot per site: parallel PHPUnit
     // processes would reset each other's data. Keep a single thread.
     "threads": 1,

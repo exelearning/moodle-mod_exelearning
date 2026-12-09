@@ -174,7 +174,10 @@ CI shards in `.github/workflows/mutation.yml`.
 ### CI
 
 `.github/workflows/mutation.yml` runs on one cell of the CI matrix (Moodle 5.0,
-PHP 8.3, PostgreSQL, pcov):
+PHP 8.3, PostgreSQL). It uses xdebug like the coverage job, because pcov does
+not credit some executed lines and Infection skips mutants on lines it believes
+are not covered; locally, pcov is faster but can report a few such mutants as
+*not covered*.
 
 - **Pull requests** that touch the mutated directories mutate only the changed
   lines (`--git-diff-lines` against the base branch).
@@ -194,7 +197,7 @@ score.
 | Killed | A test failed with the mutant: the behaviour is checked. |
 | Escaped | Every covering test passed: a missing or weak assertion, or an equivalent mutant. |
 | Not covered | No test executes the line. |
-| Timed out | The mutant made the tests exceed the timeout (an infinite loop, for example). Counted as detected. |
+| Timed out | The covering tests exceeded the 120-second timeout: an infinite loop, or just too many slow tests. Counted as escaped (`timeoutsAsEscaped`), so check whether a test really fails. |
 | Errors | The mutant crashed PHP (a fatal error, for example). Counted as detected. |
 | MSI | Detected mutants / all mutants. |
 | Covered-code MSI | Detected mutants / covered mutants: the quality of the existing assertions. |
