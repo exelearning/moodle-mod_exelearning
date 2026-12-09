@@ -123,9 +123,10 @@ final class lib_grades_test extends advanced_testcase {
 
     /**
      * The completion-grade relaxation behaves on real form submissions: values
-     * arrive as strings, the overall item is a column only in OVERALL mode, a
-     * brand-new activity (id 0) cannot borrow another activity's registered item,
-     * and the other validation errors are always returned untouched.
+     * arrive as strings, the overall item is a column only in OVERALL mode, no
+     * item is one when grading is switched off, a brand-new activity (id 0) cannot
+     * borrow another activity's registered item, and the other validation errors
+     * are always returned untouched.
      */
     public function test_relax_completion_grade_errors_form_submissions(): void {
         $this->resetAfterTest();
@@ -169,6 +170,15 @@ final class lib_grades_test extends advanced_testcase {
                 'grademodel' => (string) EXELEARNING_GRADEMODEL_PERITEM,
                 'completionpassgrade' => '1',
             ],
+            $peritem->id
+        );
+        $this->assertSame($errors, $kept);
+
+        // Grading switched off in the same submission: the browser does not post the
+        // disabled grademodel, and saving removes every column, so nothing is relaxed.
+        $kept = exelearning_relax_completion_grade_errors(
+            $errors,
+            ['completiongradeitemnumber' => '1', 'gradeenabled' => '0'],
             $peritem->id
         );
         $this->assertSame($errors, $kept);
