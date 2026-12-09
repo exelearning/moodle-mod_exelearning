@@ -56,4 +56,6 @@ mv "$PLUGIN/phpunit.xml.tmp" "$PLUGIN/phpunit.xml"
 # --only-covering-test-cases runs just the test methods that cover a mutant, not
 # their whole files: Moodle test files are large and each test resets the database.
 cd "$PLUGIN"
+# A run that mutates nothing writes no report: never leave an older one behind.
+rm -f build/infection/infection.* build/infection/summary.* build/infection/per-mutator.md
 exec php "$PHAR" --no-interaction --only-covering-test-cases "$@"
