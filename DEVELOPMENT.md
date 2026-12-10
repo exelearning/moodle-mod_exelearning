@@ -99,8 +99,11 @@ make test-mutation ARGS="'mod_exelearning\local\zip_utils::is_safe_path'"
 `ARGS` goes to Infection unchanged: positional arguments are source files,
 directories, `Class::method` selectors or test files. The first run installs
 `pcov` in the container (as root) and downloads the pinned Infection PHAR to
-`vendor/infection-<version>.phar`; every run checks its SHA-256. Reports go to
-`build/infection/`:
+`vendor/infection-<version>.phar`. The download is checked against the pinned
+SHA-256 before it replaces anything, and the PHAR is checked again on every run.
+The script stops early, with a message, when PHP is older than 8.3, no coverage
+driver is loaded, or another mutation run holds the site (see *One thread*
+below). Reports go to `build/infection/`:
 
 | File | Content |
 | --- | --- |
@@ -165,11 +168,18 @@ CI shards in `.github/workflows/mutation.yml`.
   `make test-mutation ARGS="--noop classes/grades/grade_recalculator.php tests/grademodel_test.php tests/grades_test.php"`
   must report every mutant escaped (or timed out): none killed, errored or
   not covered.
+- **The normal configuration is put back.** The script points the generated
+  `phpunit.xml` at the mutation bootstrap only for the run, and restores the
+  file Moodle wrote when the run ends, fails or is interrupted. A run killed
+  with `kill -9` cannot restore it; the next run rebuilds it, and the
+  mutation bootstrap only loads Moodle's own when Infection is not running.
 - **One thread.** Moodle has a single PHPUnit database and dataroot per site,
   and every test resets them, so parallel PHPUnit processes would corrupt each
-  other's state. `threads` is 1; do not raise it with `--threads`. Parallelism
-  comes from separate Moodle sites instead: CI splits the scope into shards
-  that run as separate jobs.
+  other's state. `threads` is 1; do not raise it with `--threads`. A second
+  mutation run on the same site stops at once (a lock in `build/infection/`);
+  do not run `make test` while one is running either. Parallelism comes from
+  separate Moodle sites instead: CI splits the scope into shards that run as
+  separate jobs.
 - **Covering test methods only.** The script passes `--only-covering-test-cases`,
   so each mutant reruns only the test methods that cover it, not their whole
   test files.
@@ -192,21 +202,27 @@ are not covered; locally, pcov is faster but can report a few such mutants as
 A first, light job reads the diff before Moodle is installed and decides
 which shards run:
 
-- **Pull requests** that change PHP in the mutated directories mutate only the
-  changed lines (`--git-diff-lines` against the base branch). A pull request
-  that changes neither mutable code nor the mutation tooling skips the job.
+- **Pull requests** that add or change lines in mutated files mutate only
+  those lines (`--git-diff-lines` against the merge base with the base
+  branch, so stacked and rebased branches only count their own commits). A
+  renamed file counts as a new one. A pull request whose only source changes
+  are deletions or excluded files, or that changes neither mutable code nor
+  the mutation tooling, skips the job.
 - **Smoke shard.** When a pull request changes the tooling (`infection.json5`,
   the scripts under `scripts/` or the workflow), and on every manual run, a
   `smoke` shard runs `--noop` over `grade_recalculator.php` with the two test
   files that cover it, which unpack real packages: every mutant must run and
   escape (timeouts allowed, as they depend on the runner), none detected,
-  uncovered or skipped. A real run of the same file must then kill some.
+  uncovered or skipped. This negative control keeps its reports in
+  `build/infection-noop/`. Then the positive control: a real run of the same
+  file must have a mutant killed by a failed assertion, not only by an error,
+  which shows the tests run the mutated code.
 - **Manual dispatch** without paths mutates the whole scope in five parallel
   shards (grading, tracking, package, manifest, migration). The shards are
   defined in the first job, which fails when a file that `infection.json5`
   mutates belongs to none of them, so a new class cannot silently drop out of
   a full run. A manual run with a space-separated list of paths runs only
-  those; they must be plain relative paths. There is no scheduled run: code
+  those; they must be plain relative paths that exist. There is no scheduled run: code
   only reaches `main` through pull requests, which are already mutated, so a
   full run is worth its cost only to take a new baseline.
 - **Pull requests that only change tests** do not trigger the workflow. To see
@@ -217,8 +233,9 @@ which shards run:
   `make test-mutation` locally on the same paths.
 
 Escaped mutants show up as annotations. The job summary shows the metrics
-table, and the HTML, JSON and text reports are uploaded as an
-`infection-report-<shard>` artifact. No score fails the job. Infection
+table, with killed mutants split into those a failed assertion caught and
+those only an error caught, and the HTML, JSON and text reports are uploaded
+as an `infection-report-<shard>` artifact. No score fails the job. Infection
 failing, a failed smoke check or a missing report do. When a path or diff
 filter selects code that no test executes, Infection writes no report and
 exits successfully; the job reports that as a notice rather than a pass.
@@ -227,7 +244,7 @@ exits successfully; the job reports that as a notice rather than a pass.
 
 | Metric | Meaning |
 | --- | --- |
-| Killed | A test failed with the mutant: the behaviour is checked. |
+| Killed | A test failed with the mutant: the behaviour is checked. Infection also counts a test that errored (a `TypeError` from a mutated signature, for example); CI's summary reports the two apart, and only a failed assertion shows that a test checks the behaviour. |
 | Escaped | Every covering test passed: a missing or weak assertion, or an equivalent mutant. |
 | Not covered | No test executes the line. |
 | Timed out | The covering tests exceeded the 120-second timeout: an infinite loop, or just too many slow tests. Counted as escaped (`timeoutsAsEscaped`), so check whether a test really fails. |

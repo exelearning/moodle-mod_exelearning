@@ -19,8 +19,8 @@ reference for scope, harness, metrics and measured costs.
 | More than a few hundred mutants, or a new baseline | CI without paths: the whole scope in parallel shards |
 | Infection version, bootstrap or `infection.json5` changed | Locally the `--noop` command in DEVELOPMENT, then a pull request runs the smoke shard |
 
-Local runs use the Docker site's only PHPUnit database: never run `make test` or a
-second mutation run at the same time. Expect minutes per file and hours per
+Local runs use the Docker site's only PHPUnit database: never run `make test` at the
+same time (a second mutation run is refused by a lock). Expect minutes per file and hours per
 directory; CI is faster.
 
 A manual CI run uses shared runners for up to an hour per shard: confirm with the
@@ -42,6 +42,8 @@ Paths are plain relative paths, space-separated.
 ```bash
 jq .stats build/infection/summary.json
 jq -r '.escaped[] | "\(.mutator.originalFilePath):\(.mutator.originalStartLine) \(.mutator.mutatorName)"' build/infection/infection.json
+# Killed by a failed assertion versus only by an error (true / false counts).
+jq '[.killed[] | (.processOutput // "") | test("There (was|were) [0-9]+ failures?:")] | group_by(.) | map({(tostring): length}) | add' build/infection/infection.json
 ```
 
 For each escaped mutant, read its diff (`infection.log` or `.escaped[].diff`) and ask
@@ -60,4 +62,6 @@ whether a user, the gradebook or the database would see a difference:
 - A `--noop` mutant killed or errored: the harness, not an assertion, failed the
   tests (`scripts/infection-bootstrap.php`). Fix that before trusting any score.
 - Timeouts count as escaped and grow with host load: rerun before writing a test.
+- Killed only by an error (a `TypeError` from a mutated signature, say) is not
+  evidence that an assertion checks the behaviour; count assertion kills apart.
 - Report the command, the counts and the time; an interrupted run is not a result.
