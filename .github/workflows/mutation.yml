@@ -7,7 +7,7 @@ name: Mutation testing
 #  - When a pull request changes the mutation tooling, and on every manual
 #    run, a smoke shard checks the harness: a --noop run must detect no mutant
 #    (tests judge mutants by assertions only, ZIP tests included) and a real
-#    run of a small file must kill some.
+#    run of a small file must kill some with failed assertions.
 #  - A manual run without paths mutates the whole configured scope split into
 #    parallel shards: each shard is its own runner and Moodle database, so the
 #    single-thread rule per database still holds. There is no schedule: the
@@ -69,14 +69,18 @@ jobs:
             {name: "manifest", paths: "classes/local/package.php"},
             {name: "migration", paths: "classes/local/migration"}
           ]')
-          # Every file Infection mutates must be in a shard, or a full run
-          # would skip it. Excludes match like Infection's: substrings of the
-          # path below the source directory.
+          # Whether Infection mutates a file. Excludes match like Infection's:
+          # substrings of the path below the source directory.
           excludes=$(grep -v '^ *//' infection.json5 | jq -r '.source.excludes[]')
+          mutated() {
+            for e in $excludes; do case "${1#classes/*/}" in *"$e"*) return 1 ;; esac; done
+          }
+          # Every file Infection mutates must be in a shard, or a full run
+          # would skip it.
           sharded=$(jq -r '.[].paths' <<< "$shards")
           unsharded=0
           for f in $(git ls-files 'classes/completion/*.php' 'classes/grades/*.php' 'classes/local/*.php'); do
-            for e in $excludes; do case "${f#classes/*/}" in *"$e"*) continue 2 ;; esac; done
+            mutated "$f" || continue
             for p in $sharded; do case "$f" in "$p" | "$p"/*) continue 2 ;; esac; done
             echo "::error file=$f::Infection mutates this file, but no shard of the full run includes it."
             unsharded=1
@@ -86,8 +90,15 @@ jobs:
           smoke=true
           if [ "$EVENT" = "pull_request" ]; then
             base="origin/${BASE_REF}...HEAD"
-            source=$(git diff --name-only --diff-filter=AM "$base" -- \
-              'classes/completion/*.php' 'classes/grades/*.php' 'classes/local/*.php')
+            # Mutated files with added or changed lines: what --git-diff-lines
+            # mutates. A rename counts as a new file, as for Infection below
+            # (diff.renames off); deletions and excluded files leave nothing to
+            # mutate, and Infection fails when no changed line is left.
+            source=
+            for f in $(git diff --no-renames --numstat --diff-filter=AM "$base" -- \
+              'classes/completion/*.php' 'classes/grades/*.php' 'classes/local/*.php' | awk '$1 > 0 { print $3 }'); do
+              mutated "$f" && source="$source $f"
+            done
             tooling=$(git diff --name-only "$base" -- infection.json5 scripts/mutation-test.sh \
               scripts/infection-autoload.php scripts/infection-bootstrap.php .github/workflows/mutation.yml)
             # The selected shard mutates the changed lines (--git-diff-lines).
@@ -103,6 +114,8 @@ jobs:
                   exit 1
                   ;;
               esac
+              # Infection ignores a path that does not exist instead of failing.
+              [ -e "$p" ] || { echo "::error::No such path: $p"; exit 1; }
             done
             shards=$(jq -nc --arg paths "$INPUT_PATHS" '[{name: "selected", paths: $paths}]')
           fi
@@ -173,12 +186,16 @@ jobs:
           DB: pgsql
           MOODLE_BRANCH: MOODLE_500_STABLE
 
-      # A --noop mutant changes nothing, so every one must run and escape: a
-      # detected one means something other than an assertion failed, such as the
-      # file:// workaround in scripts/infection-bootstrap.php (a failing
-      # bootstrap makes PHPUnit exit with an error, which Infection counts as a
-      # kill), and an uncovered or skipped one means the tests did not run it.
-      # Timeouts are allowed: they count as escaped and depend on the runner.
+      # Negative control: a --noop mutant changes nothing, so every one must
+      # run and escape. A detected one means something other than an assertion
+      # failed, such as the file:// workaround in scripts/infection-bootstrap.php
+      # (a failing bootstrap makes PHPUnit exit with an error, which Infection
+      # counts as a kill); an uncovered or skipped one means the tests did not
+      # run it. Timeouts are allowed: they count as escaped and depend on the
+      # runner. Its reports are kept apart, in build/infection-noop.
+      # Positive control: real mutants of the same file must be killed by a
+      # failed assertion of those tests, which shows the mutated code is the
+      # code they run. A kill by an error alone could still be the harness.
       - name: Smoke check
         if: matrix.shard.name == 'smoke'
         working-directory: moodle/mod/exelearning
@@ -187,9 +204,11 @@ jobs:
           sh scripts/mutation-test.sh --no-progress --noop "$@"
           jq -e '.stats | .escapedCount > 0 and .escapedCount + .timeOutCount == .totalMutantsCount' build/infection/summary.json \
             || { echo "::error::Not every --noop mutant ran and escaped: something other than assertions decides the result."; exit 1; }
+          rm -rf build/infection-noop
+          mv build/infection build/infection-noop
           sh scripts/mutation-test.sh --no-progress "$@"
-          jq -e '.stats.killedCount > 0' build/infection/summary.json \
-            || { echo "::error::The smoke run killed no mutant."; exit 1; }
+          jq -e '[.killed[] | select(.processOutput | test("There (was|were) [0-9]+ failures?:"))] | length > 0' build/infection/infection.json \
+            || { echo "::error::No mutant was killed by a failed assertion."; exit 1; }
 
       - name: Run Infection
         if: matrix.shard.name != 'smoke'
@@ -201,6 +220,9 @@ jobs:
           PATHS: ${{ matrix.shard.paths }}
         run: |
           set -f -o pipefail
+          # Infection diffs with git's defaults: make a renamed file a new one,
+          # as the scope job counted it, instead of a rename its filter skips.
+          git config diff.renames false
           if [ "$EVENT" = "pull_request" ]; then
             set -- --git-diff-lines --git-diff-base="origin/$BASE_REF"
           else
@@ -232,14 +254,24 @@ jobs:
             echo "No Infection summary was produced; see the Run Infection step log." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # Infection counts a mutant as killed whether a test failed an
+          # assertion or errored (a TypeError from a mutated signature, for
+          # example). Report the two apart: only the first shows an assertion.
+          killed='{"failure": 0, "error": 0}'
+          if [ -f build/infection/infection.json ]; then
+            killed=$(jq -c '[.killed[] | (.processOutput // "") | test("There (was|were) [0-9]+ failures?:")]
+              | {failure: map(select(.)) | length, error: map(select(not)) | length}' build/infection/infection.json)
+          fi
           {
-          jq -r '.stats | [
+          jq -r --argjson killed "$killed" '.stats | [
             "## Mutation testing: \(env.SHARD)",
             "",
             "| Metric | Value |",
             "| --- | ---: |",
             "| Mutants | \(.totalMutantsCount) |",
             "| Killed | \(.killedCount) |",
+            "| Killed by a failed assertion | \($killed.failure) |",
+            "| Killed by an error only | \($killed.error) |",
             "| Escaped | \(.escapedCount) |",
             "| Not covered | \(.notCoveredCount) |",
             "| Timed out | \(.timeOutCount) |",
@@ -260,9 +292,9 @@ jobs:
         with:
           name: infection-report-${{ matrix.shard.name }}
           path: |
-            moodle/mod/exelearning/build/infection/*.html
-            moodle/mod/exelearning/build/infection/*.json
-            moodle/mod/exelearning/build/infection/*.log
-            moodle/mod/exelearning/build/infection/*.md
+            moodle/mod/exelearning/build/infection*/*.html
+            moodle/mod/exelearning/build/infection*/*.json
+            moodle/mod/exelearning/build/infection*/*.log
+            moodle/mod/exelearning/build/infection*/*.md
           if-no-files-found: warn
           retention-days: 30
