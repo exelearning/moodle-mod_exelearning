@@ -42,8 +42,9 @@ Paths are plain relative paths, space-separated.
 ```bash
 jq .stats build/infection/summary.json
 jq -r '.escaped[] | "\(.mutator.originalFilePath):\(.mutator.originalStartLine) \(.mutator.mutatorName)"' build/infection/infection.json
-# Killed by a failed assertion versus only by an error (true / false counts).
-jq '[.killed[] | (.processOutput // "") | test("There (was|were) [0-9]+ failures?:")] | group_by(.) | map({(tostring): length}) | add' build/infection/infection.json
+# Killed by a failed assertion versus only by an error.
+jq '[.killed[] | (.processOutput // "") | test("There (was|were) [0-9]+ failures?:")]
+  | {assertion: map(select(.)) | length, error: map(select(not)) | length}' build/infection/infection.json
 ```
 
 For each escaped mutant, read its diff (`infection.log` or `.escaped[].diff`) and ask
