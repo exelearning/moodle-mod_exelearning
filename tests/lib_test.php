@@ -1118,20 +1118,26 @@ final class lib_test extends advanced_testcase {
         $prefix = str_repeat('a', 191);
         $longest = str_repeat('b', 191);
         $instance = $this->create_activity([
-            'packagefilepath' => $this->make_titled_package([
-                [$prefix . '1', 'trueorfalse', 'Long 1'],
-                [$prefix . '2', 'guess', 'Long 2'],
-                ['idévice-1', 'form', 'Accent'],
-                ['idevice 2', 'form', 'Space'],
-                ['日本-3', 'form', 'Multibyte'],
-                [$longest, 'trueorfalse', 'Longest'],
-                ['idevice-ok', 'guess', 'Ok'],
-            ]),
+            'packagefilepath' => $this->make_titled_package([['idevice-ok', 'guess', 'Ok']]),
             'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+
+        $delta = $this->resync_with_package($instance, [
+            [$prefix . '1', 'trueorfalse', 'Long 1'],
+            [$prefix . '2', 'guess', 'Long 2'],
+            ['idévice-1', 'form', 'Accent'],
+            ['idevice 2', 'form', 'Space'],
+            ['日本-3', 'form', 'Multibyte'],
+            ['idevice-twice', 'form', 'Twice'],
+            ['idevice-twice', 'form', 'Twice again'],
+            [$longest, 'trueorfalse', 'Longest'],
+            ['idevice-ok', 'guess', 'Ok'],
         ]);
         $this->assertDebuggingCalled();
 
-        $this->assertSame([$longest, 'idevice-ok'], $DB->get_fieldset_select(
+        // Five ids that cannot be registered, and two iDevices sharing one.
+        $this->assertSame(7, $delta['unusable']);
+        $this->assertSame(['idevice-ok', $longest], $DB->get_fieldset_select(
             'exelearning_grade_item',
             'objectid',
             'exelearningid = ? ORDER BY itemnumber',
@@ -1190,15 +1196,19 @@ final class lib_test extends advanced_testcase {
         $delta = $this->resync_with_package($instance, [
             ['idevice-kept', 'trueorfalse', 'Kept'],
             ['idevice-legacy', 'form', 'Legacy'],
+            ['idevice-after', 'guess', 'After'],
         ]);
 
         $loose = $DB->get_dbfamily() === 'mysql';
         if ($loose) {
             $this->assertDebuggingCalled();
         }
-        $this->assertSame($loose ? 0 : 1, $delta['added']);
+        $this->assertSame($loose ? 1 : 2, $delta['added']);
         $this->assertSame($loose ? 1 : 0, $delta['unusable']);
-        $this->assertSame($loose ? 2 : 3, $DB->count_records('exelearning_grade_item', [
+        $this->assertTrue($DB->record_exists('exelearning_grade_item', [
+            'exelearningid' => $instance->id, 'objectid' => 'idevice-after', 'deleted' => 0,
+        ]));
+        $this->assertSame($loose ? 3 : 4, $DB->count_records('exelearning_grade_item', [
             'exelearningid' => $instance->id,
         ]));
     }
@@ -1371,6 +1381,44 @@ final class lib_test extends advanced_testcase {
             max((int) $instance->revision, 1),
             (int) $DB->get_field('exelearning', 'gradesyncrev', ['id' => $instance->id])
         );
+        $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0, 'unusable' => 0,
+            'incomplete' => 0], exelearning_sync_grade_items($instance->id));
+    }
+
+    /**
+     * A revision whose package is not stored yet is left unmarked, so a later view or
+     * save syncs it once the file is there.
+     */
+    public function test_sync_leaves_a_revision_without_package_unscanned(): void {
+        global $DB;
+        $instance = $this->create_activity();
+        $cm = get_coursemodule_from_instance('exelearning', $instance->id);
+        get_file_storage()->delete_area_files(\context_module::instance($cm->id)->id, 'mod_exelearning', 'package');
+        $DB->set_field('exelearning', 'gradesyncrev', 0, ['id' => $instance->id]);
+
+        exelearning_sync_grade_items($instance->id);
+
+        $this->assertSame(0, (int) $DB->get_field('exelearning', 'gradesyncrev', ['id' => $instance->id]));
+    }
+
+    /**
+     * A page id longer than its column is cut to the column width instead of making
+     * the sync fail.
+     */
+    public function test_sync_clamps_an_overlong_page_id(): void {
+        global $DB;
+        $page = 'q' . str_repeat('p', 299);
+        $xml = str_replace('page-1', $page, $this->titled_manifest([['idevice-tf-1', 'trueorfalse', 'Long page']]));
+
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_package_from_xml($xml),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+
+        $this->assertSame(
+            [substr($page, 0, 191)],
+            $DB->get_fieldset_select('exelearning_grade_item', 'pageid', 'exelearningid = ?', [$instance->id])
+        );
     }
 
     /**
@@ -1450,8 +1498,12 @@ final class lib_test extends advanced_testcase {
         $this->assertSame([], $this->gradebook_column_names($instance));
         $this->assertEquals($attempts, $DB->get_records('exelearning_attempt', ['exelearningid' => $instance->id], 'id'));
         $this->assertCount(1, $notices);
-        $report = (new \moodle_url('/mod/exelearning/report.php', ['id' => $cm->id]))->out();
-        $this->assertStringContainsString($report, $notices[0]->get_message());
+        $report = new \moodle_url('/mod/exelearning/report.php', ['id' => $cm->id]);
+        $this->assertSame(
+            get_string('gradesetchangedwarning', 'mod_exelearning') . ' '
+                . \html_writer::link($report, get_string('attemptsreport', 'mod_exelearning')),
+            $notices[0]->get_message()
+        );
 
         $delta = $this->resync_with_package($instance, $blocks);
         $this->assertSame(2, $delta['changed']);
