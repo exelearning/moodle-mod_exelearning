@@ -31,7 +31,8 @@ namespace mod_exelearning\local;
  * mandatory in every supported Moodle (4.5–5.2, admin/environment.xml), so this
  * is always available — which is why the previous "avoid libxml in backports"
  * note no longer applies (DEC-26-01). A malformed package still degrades to a
- * best-effort regex token scan so an odd export keeps working.
+ * best-effort regex token scan so an odd export keeps working, but that result
+ * is reported as incomplete so that nothing is removed on its strength.
  *
  * @package    mod_exelearning
  * @copyright  2026 ATE (Área de Tecnología Educativa)
@@ -113,13 +114,23 @@ class package {
      *   - contenthash string sha1 of the iDevice content block (detects an
      *                        in-place options edit; same objectid, new scoring).
      *
-     * Returns null when content.xml cannot be read, so that a caller can tell an
-     * unreadable package (nothing is known about its iDevices) from one without
-     * gradable iDevices (an empty list).
+     * The result has three outcomes, so that a caller only removes what a full
+     * reading says is gone:
+     *   - complete: a list, with $complete set to true. Only a well-formed ODE
+     *     manifest (an `ode` root with at least one page) gives one; an empty
+     *     list then really means "no gradable iDevice".
+     *   - partial: a list, with $complete false. A document that is not
+     *     well-formed goes through the legacy token scan, which can miss
+     *     iDevices, so what it finds may be registered but nothing else removed.
+     *   - failed: null. content.xml is missing, empty, unreadable, not an ODE
+     *     manifest, or was rejected for safety; nothing is known about its iDevices.
+     *     A rejected document never reaches the token scan.
      *
+     * @param bool|null $complete Set to true only when the list is complete.
      * @return \stdClass[]|null
      */
-    public function detect_gradable_idevices(): ?array {
+    public function detect_gradable_idevices(?bool &$complete = null): ?array {
+        $complete = false;
         $xml = $this->read_content_xml();
         if ($xml === null || trim($xml) === '') {
             return null;
@@ -128,13 +139,39 @@ class package {
         // Primary path: parse with a real XML parser so the structure traversal
         // is namespace-, entity- and CDATA-safe.
         $dom = $this->load_dom($xml);
-        if ($dom !== null) {
-            return $this->detect_from_dom($dom);
+        if ($dom === null) {
+            // Not well-formed, but its iDevice tokens may still be recoverable.
+            // load_dom() already logged why we are here.
+            return $this->detect_gradable_idevices_regex($xml);
         }
 
-        // Fallback: the package is not well-formed, but its iDevice tokens may
-        // still be recoverable. load_dom() already logged why we are here.
-        return $this->detect_gradable_idevices_regex($xml);
+        // Defence in depth: reject a document that declares its own internal
+        // entities (the only entity-expansion vector still reachable). The
+        // legitimate external `content.dtd` is never loaded, so it contributes no
+        // entities here and is unaffected. Such a document is refused outright:
+        // scanning its raw text instead would trust what was rejected.
+        if ($dom->doctype !== null && $dom->doctype->entities !== null && $dom->doctype->entities->length > 0) {
+            debugging(
+                'mod_exelearning: content.xml declares internal XML entities and was rejected for safety.',
+                DEBUG_DEVELOPER
+            );
+            return null;
+        }
+
+        // Every eXeLearning export has an `ode` root and at least one page. A
+        // well-formed document without them is not a manifest whose iDevices can
+        // be known, so its empty result must not read as "no gradable iDevice".
+        $xpath = new \DOMXPath($dom);
+        if (
+            $dom->documentElement->localName !== 'ode'
+            || $xpath->evaluate('count(//*[local-name()="odePageId"])') < 1
+        ) {
+            debugging('mod_exelearning: content.xml is not an eXeLearning manifest with pages.', DEBUG_DEVELOPER);
+            return null;
+        }
+
+        $complete = true;
+        return $this->detect_from_dom($dom);
     }
 
     /**
@@ -146,13 +183,13 @@ class package {
      * fetches the external DTD and never substitutes entities — XXE and
      * external-entity attacks are inert — while LIBXML_NONET forbids any network
      * access. The only residual vector is an attacker-supplied *internal* entity
-     * subset (billion-laughs), which a genuine package never has, so a document
-     * that declares internal entities is rejected after parsing. On a
+     * subset (billion-laughs), which a genuine package never has, so the caller
+     * rejects a document that declares internal entities after parsing. On a
      * not-well-formed document a single developer-level message records the first
      * libxml error so the teacher-facing fallback is traceable in logs.
      *
      * @param string $xml Raw content.xml.
-     * @return \DOMDocument|null The loaded document, or null when unsafe/malformed.
+     * @return \DOMDocument|null The loaded document, or null when it is not well-formed.
      */
     private function load_dom(string $xml): ?\DOMDocument {
         $previous = libxml_use_internal_errors(true);
@@ -172,18 +209,6 @@ class package {
                     $first ? (int) $first->line : 0,
                     $first ? trim($first->message) : 'unknown'
                 ),
-                DEBUG_DEVELOPER
-            );
-            return null;
-        }
-
-        // Defence in depth: reject a document that declares its own internal
-        // entities (the only entity-expansion vector still reachable). The
-        // legitimate external `content.dtd` is never loaded, so it contributes no
-        // entities here and is unaffected.
-        if ($dom->doctype !== null && $dom->doctype->entities !== null && $dom->doctype->entities->length > 0) {
-            debugging(
-                'mod_exelearning: content.xml declares internal XML entities and was rejected for safety.',
                 DEBUG_DEVELOPER
             );
             return null;

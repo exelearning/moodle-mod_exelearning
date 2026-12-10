@@ -493,10 +493,11 @@ final class package_test extends advanced_testcase {
 
     /**
      * A document that declares its own internal entities (the billion-laughs
-     * vector) is rejected by the strict parser and reported, then degrades to the
-     * byte-level fallback — which cannot expand entities — so detection stays safe.
+     * vector) is rejected and reported. Its raw text is not scanned instead: that
+     * would trust a document the parser refused, so detection fails (null) and a
+     * sync keeps the existing columns.
      */
-    public function test_internal_entities_are_rejected_and_degrade_safely(): void {
+    public function test_internal_entities_are_rejected_without_fallback(): void {
         $this->resetAfterTest();
 
         $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
@@ -510,11 +511,39 @@ final class package_test extends advanced_testcase {
             . '<jsonProperties>{"isScorm":1}</jsonProperties>' . "\n"
             . '</odeNavStructure>' . "\n</ode>\n";
 
-        $detected = $this->detect_raw($xml);
+        $complete = null;
+        $detected = (new package($this->make_package_file($xml)))->detect_gradable_idevices($complete);
 
         $this->assertDebuggingCalled();
-        // The legacy byte-level scan still recovers the iDevice (no entity expansion).
-        $this->assertArrayHasKey('idevice-tf-1', $detected);
+        $this->assertNull($detected);
+        $this->assertFalse($complete);
+    }
+
+    /**
+     * Only a well-formed ODE manifest with pages gives a complete list. A document
+     * that is not well-formed gives the token scan's partial list; one without an
+     * `ode` root or without pages gives nothing.
+     */
+    public function test_detection_reports_whether_its_list_is_complete(): void {
+        $this->resetAfterTest();
+        $idevice = '<odeIdeviceId>idevice-tf-1</odeIdeviceId>'
+            . '<odeIdeviceTypeName>trueorfalse</odeIdeviceTypeName>'
+            . '<jsonProperties>{"isScorm":1}</jsonProperties>';
+        $page = '<odeNavStructure><odePageId>p1</odePageId><pageName>Intro</pageName>' . $idevice . '</odeNavStructure>';
+        $detect = function (string $xml): array {
+            $complete = null;
+            $items = (new package($this->make_package_file($xml)))->detect_gradable_idevices($complete);
+            return [$items === null ? null : array_column($items, 'objectid'), $complete];
+        };
+
+        $this->assertSame([['idevice-tf-1'], true], $detect('<ode>' . $page . '</ode>'));
+        $this->assertSame([[], true], $detect('<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>'));
+        $this->assertSame([['idevice-tf-1'], false], $detect('<ode>' . $page));
+        $this->assertDebuggingCalled();
+        $this->assertSame([null, false], $detect('<ode>' . $idevice . '</ode>'));
+        $this->assertDebuggingCalled();
+        $this->assertSame([null, false], $detect('<html>' . $page . '</html>'));
+        $this->assertDebuggingCalled();
     }
 
     /**
