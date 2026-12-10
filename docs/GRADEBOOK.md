@@ -63,11 +63,31 @@ page-local index the producer emits — which collides across pages. The `exelea
 - **Soft-delete on re-upload**: an iDevice that disappears in a re-upload has its row marked `deleted=1` (preserving
   grade history) and its gradebook column removed (`\mod_exelearning\grades\grade_sync::sync()`; `db/install.xml:56`). A re-appearing iDevice
   keeps its original `itemnumber`. This includes a re-upload left with no gradable iDevice at all: every per-iDevice
-  column goes. A package whose `content.xml` cannot be read is different: nothing is known about its iDevices, so
-  `\mod_exelearning\local\package::detect_gradable_idevices()` returns `null` and the sync keeps the existing columns.
-- **Repeated ids**: the UNIQUE index allows one row per `objectid`. When two iDevices share an id, in `content.xml` or
-  only once clamped to 191 characters, the first one is registered and the rest are skipped with a developer
-  `debugging()` warning, instead of the sync failing.
+  column goes.
+- **Only a complete reading removes columns.** `\mod_exelearning\local\package::detect_gradable_idevices()` reports
+  whether its list is complete. Only a well-formed manifest with an `ode` root and at least one page gives a complete
+  list. A `content.xml` that is not well-formed goes through the legacy token scan: what it finds is registered, but
+  nothing is removed. One that is missing, unreadable, without an `ode` root or pages, or rejected for declaring
+  internal entities gives no list at all, and is never token-scanned. In both cases the existing rows keep their
+  columns, shaped by the current grading model, and the teacher saving the activity or the package is warned
+  (`gradesyncincomplete`).
+- **iDevice identity.** eXeLearning generates the ids (`20250605150704QECQLQ`, `idevice-1779989968114-sevb8qqdy`),
+  and the tracker reports every score under the id exactly as the package spells it, compared exactly on the server
+  (`track::filter_registered_scores()`, `answered_objectids()`, `apply_item_scores()`, the `exe12/` suspend data). So an
+  id identifies a column only when it is 1 to 191 printable ASCII characters without spaces: a longer one would have
+  to be shortened and would then never match what the tracker sends. Ids that differ only in ASCII case are one
+  identity, because the UNIQUE index ignores case on MySQL/MariaDB but not on PostgreSQL (it also ignores accents and
+  trailing spaces there, which the character rule excludes). An identity shared by several iDevices, on one page or
+  several, registers none of them: one column would otherwise take whichever score the browser reported last.
+  Such iDevices get no column and their results are not graded; the teacher is warned (`gradeitemidsunusable`) and
+  a registered iDevice whose id becomes repeated loses its column like a removed one. A stored row whose id differs
+  only in case is reused and takes the new spelling. Before inserting, the sync also asks the database whether the
+  id already exists, which catches rows stored before this rule that the database compares more loosely.
+- **Scanned-revision marker.** `gradesyncrev` records the revision a sync has scanned, so the view.php self-heal does
+  not rescan it on every visit. Every gradebook write of a sync and the marker commit in one transaction: a sync that
+  fails part way changes nothing and leaves the revision unmarked, so the next view or save retries it (the
+  self-heal logs the failure and still shows the content). An unreadable package is marked like any other, since the
+  same revision reads the same way; the next saved revision is scanned afresh. An ungraded activity is marked too.
 - **Content-hash staleness detection (DEC-12-01)**: each row stores `contenthash` (sha1 of the iDevice content block,
   `db/install.xml:57`). An in-place options/scoring edit keeps the `objectid` but changes the hash; the sync flags it
   as `changed` (`\mod_exelearning\grades\grade_sync::sync()`) so the teacher can be warned that existing grades are now stale. Existing

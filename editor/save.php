@@ -90,6 +90,7 @@ try {
     // editor reloads view.php after a successful save (amd/src/editor_modal.js),
     // so this queued notification surfaces there without any JS change.
     exelearning_warn_if_grades_stale($exelearning->id, $delta, $cmid);
+    \mod_exelearning\grades\grade_sync::warn_about_detection($delta);
 
     echo json_encode([
         'success' => true,

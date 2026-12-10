@@ -57,17 +57,26 @@ final class grade_sync {
      * differs, i.e. an in-place options/scoring edit.
      *
      * "capped" counts gradable iDevices that could not be registered because the
-     * package exceeds gradeitems::MAX_ITEMNUMBER, so callers can warn the teacher.
+     * package exceeds gradeitems::MAX_ITEMNUMBER, "unusable" those whose id cannot
+     * identify a column (see {@see self::identity()}), and "incomplete" is 1 when
+     * content.xml could not be fully read, in which case no column was removed.
+     * warn_if_capped() and warn_about_detection() turn them into teacher notices.
+     *
+     * Every gradebook write and the scanned-revision marker commit together: a sync
+     * that fails part way leaves the gradebook as it was and the revision unmarked,
+     * so the next view or save runs it again. A package that cannot be read is
+     * marked like any other, since reading the same revision again gives the same
+     * result; the next saved revision is scanned afresh.
      *
      * @param int $exelearningid
      * @param int|null $contextid
-     * @return array{added:int,removed:int,changed:int,capped:int}
+     * @return array{added:int,removed:int,changed:int,capped:int,unusable:int,incomplete:int}
      */
     public static function sync(int $exelearningid, ?int $contextid = null): array {
         global $CFG, $DB;
         require_once($CFG->libdir . '/gradelib.php');
 
-        $delta = ['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0];
+        $delta = ['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0, 'unusable' => 0, 'incomplete' => 0];
 
         $instance = $DB->get_record('exelearning', ['id' => $exelearningid], '*', MUST_EXIST);
 
@@ -80,19 +89,50 @@ final class grade_sync {
         }
         $context = context::instance_by_id($contextid);
 
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            $scanned = self::apply($instance, $context, $delta);
+            // Record that this revision has been scanned, even when it has no
+            // gradable iDevice or grading is off. Without this marker the view.php
+            // self-heal re-extracts and re-parses the whole ELPX, under the package
+            // lock, on EVERY view of such an activity. Stored as max(revision, 1)
+            // so a package with revision=0 (e.g. a programmatic Playground upload)
+            // is still marked as scanned. Nothing is marked when there is no
+            // package yet: a later programmatic upload must still be scanned.
+            if ($scanned) {
+                $DB->set_field('exelearning', 'gradesyncrev', max((int) $instance->revision, 1), ['id' => $exelearningid]);
+            }
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
+        }
+        return $delta;
+    }
+
+    /**
+     * Writes the grade items of one sync; see {@see self::sync()}.
+     *
+     * @param stdClass $instance The exelearning instance row.
+     * @param context $context Module context.
+     * @param array $delta Change counters, updated in place.
+     * @return bool False when there is no stored package, so nothing was scanned.
+     */
+    private static function apply(stdClass $instance, context $context, array &$delta): bool {
+        global $DB;
+
         // Master grading switch (DEC-13-07): when the activity is not graded, remove all
         // gradebook items (soft-delete our rows + delete the Moodle grade items, overall
         // included) and detect nothing. Attempt history (exelearning_attempt) is kept.
         if (empty($instance->gradeenabled)) {
             grade_item_manager::remove_all($instance);
-            return $delta;
+            return true;
         }
 
         // Locate the ELPX in the 'package' filearea (any itemid: form=0,
         // Playground addModule=1, editor/save.php=revision).
         $elpx = package_manager::get_stored_package($context->id);
         if (!$elpx instanceof \stored_file) {
-            return $delta;
+            return false;
         }
 
         $grademodel = (int) ($instance->grademodel ?? EXELEARNING_GRADEMODEL_PERITEM);
@@ -111,92 +151,79 @@ final class grade_sync {
         // overall left over from a previous sync or from the legacy hidden-stub model.
         grade_item_manager::update_item($instance);
 
-        // Detection.
-        $detected = (new package($elpx))->detect_gradable_idevices();
+        // Detection. Only a complete reading may remove columns: a partial or failed
+        // one says nothing about the iDevices it did not see.
+        $complete = false;
+        $detected = (new package($elpx))->detect_gradable_idevices($complete) ?? [];
+        $delta['incomplete'] = $complete ? 0 : 1;
 
-        // Record that this revision has been scanned for gradable iDevices, even when
-        // none were found. Without this marker the view.php self-heal (which is keyed
-        // on "has no gradable grade item") re-extracts and re-parses the whole ELPX
-        // on EVERY view of a content-only package, since that condition stays
-        // permanently true. Stored as max(revision, 1) so a package with revision=0
-        // (e.g. a programmatic Playground upload) is still marked as scanned and not
-        // re-extracted on every load.
-        $DB->set_field(
-            'exelearning',
-            'gradesyncrev',
-            max((int) $instance->revision, 1),
-            ['id' => $exelearningid]
-        );
-
-        if ($detected === null) {
-            // The content.xml could not be read, so nothing is known about the iDevices:
-            // keep the existing columns rather than removing them all. A package with
-            // no gradable iDevice (an empty list) goes on, and its columns are removed
-            // below like any other removed iDevice.
-            grade_item_manager::apply_category($instance);
-            return $delta;
+        // Group the detected iDevices by identity: an id that cannot identify a
+        // column, or that several iDevices share, registers none of them.
+        $groups = [];
+        foreach ($detected as $d) {
+            $key = self::identity((string) $d->objectid);
+            if ($key === null) {
+                $delta['unusable']++;
+                continue;
+            }
+            $groups[$key][] = $d;
         }
-
-        $existing = $DB->get_records(
-            'exelearning_grade_item',
-            ['exelearningid' => $exelearningid],
-            '',
-            'objectid, id, itemnumber, deleted, contenthash'
-        );
-
-        $nextnum = (int) $DB->get_field_sql(
-            "SELECT COALESCE(MAX(itemnumber),0) FROM {exelearning_grade_item}
-                 WHERE exelearningid = ?",
-            [$exelearningid]
-        );
 
         // Labels shared by several columns (same page and same title, or no title and
         // same type) get the stable itemnumber, so a teacher can tell them apart.
         $labelcount = [];
         $unique = [];
-        $repeated = 0;
-        foreach ($detected as $d) {
-            // Clamp the package-controlled identifiers to their column widths before
-            // they are used as the $existing lookup key or written to the DB, so an
+        foreach ($groups as $key => $group) {
+            if (count($group) > 1) {
+                // The tracker keys every score by the id, so one column would take
+                // the score of whichever iDevice the browser reported last.
+                $delta['unusable'] += count($group);
+                continue;
+            }
+            $d = $group[0];
+            // Clamp the other package-controlled fields to their column widths, so an
             // adversarial/overlong content.xml cannot throw a dml_write_exception
             // mid-sync (a student-facing fatal through the view.php self-heal) (B5,
-            // DEC-34-01). objectid/pageid are char(191), idevicetype char(64).
+            // DEC-34-01). pageid is char(191), idevicetype char(64).
             $d->idevicetype = core_text::substr((string) $d->idevicetype, 0, 64);
-            $d->objectid    = core_text::substr((string) $d->objectid, 0, 191);
             $d->pageid      = ($d->pageid === null)
                 ? null
                 : core_text::substr((string) $d->pageid, 0, 191);
-            // One row per objectid (unique index exelearningid + objectid): when an id
-            // repeats, in content.xml or only once clamped, the first iDevice keeps
-            // it. Inserting the repeat would throw mid-sync, as above.
-            if (isset($unique[$d->objectid])) {
-                $repeated++;
-                continue;
-            }
-            $unique[$d->objectid] = $d;
+            $unique[$key] = $d;
             $label = grade_item_manager::format_name($instance, $d);
             $labelcount[$label] = ($labelcount[$label] ?? 0) + 1;
         }
-        $detected = $unique;
-        if ($repeated > 0) {
-            debugging(
-                'mod_exelearning: ' . $repeated . ' gradable iDevice(s) repeat the id of an earlier '
-                    . 'one (possibly once clamped to 191 characters); only the first is registered '
-                    . 'as a gradebook column.',
-                DEBUG_DEVELOPER
-            );
+
+        // Existing rows, matched by the same identity. The first row of an identity
+        // wins (only possible on PostgreSQL, for rows written before this rule).
+        $rows = $DB->get_records(
+            'exelearning_grade_item',
+            ['exelearningid' => $instance->id],
+            'itemnumber ASC',
+            'id, objectid, itemnumber, deleted, contenthash, name'
+        );
+        $existing = [];
+        foreach ($rows as $row) {
+            $existing[self::identity((string) $row->objectid) ?? ''] ??= $row;
         }
 
-        $seen = [];
+        $nextnum = (int) $DB->get_field_sql(
+            "SELECT COALESCE(MAX(itemnumber),0) FROM {exelearning_grade_item}
+                 WHERE exelearningid = ?",
+            [$instance->id]
+        );
+
+        // Itemnumber => column name of every row that keeps a gradebook column.
+        $active = [];
         $capwarned = false;
-        foreach ($detected as $d) {
+        foreach ($unique as $key => $d) {
             $shared = $labelcount[grade_item_manager::format_name($instance, $d)] > 1;
             $now = time();
 
             $newhash = $d->contenthash ?? null;
 
-            if (isset($existing[$d->objectid])) {
-                $row = $existing[$d->objectid];
+            if (isset($existing[$key])) {
+                $row = $existing[$key];
                 // An in-place options/scoring edit keeps the objectid but changes
                 // the content block hash; a re-appearing (un-deleted) iDevice also
                 // counts as a change worth flagging. Rows synced before this column
@@ -207,6 +234,8 @@ final class grade_sync {
                     $delta['changed']++;
                 }
                 $name = grade_item_manager::format_name($instance, $d, $shared ? (int) $row->itemnumber : null);
+                // The id is stored as the package spells it: the tracker sends that.
+                $row->objectid     = $d->objectid;
                 $row->name         = $name;
                 $row->idevicetype  = $d->idevicetype;
                 $row->pageid       = $d->pageid;
@@ -214,48 +243,93 @@ final class grade_sync {
                 $row->contenthash  = $newhash;
                 $row->timemodified = $now;
                 $DB->update_record('exelearning_grade_item', $row);
-                $itemnumber = (int) $row->itemnumber;
-            } else {
-                // Moodle 5.x can only label grade items whose itemnumber is declared
-                // in the component mapping (gradeitems::MAX_ITEMNUMBER). Registering
-                // beyond that creates columns Moodle cannot name, breaking the
-                // completion-via-grade dropdown and Course overview labelling, so we
-                // stop registering further iDevices once the cap is reached.
-                if ($nextnum >= gradeitems::MAX_ITEMNUMBER) {
-                    $delta['capped']++;
-                    if (!$capwarned) {
-                        debugging(
-                            'mod_exelearning: package has more than '
-                                . gradeitems::MAX_ITEMNUMBER
-                                . ' gradable iDevices; the extra items are not registered '
-                                . 'as gradebook columns.',
-                            DEBUG_DEVELOPER
-                        );
-                        $capwarned = true;
-                    }
-                    continue;
-                }
-                $nextnum++;
-                $itemnumber = $nextnum;
-                $name = grade_item_manager::format_name($instance, $d, $shared ? $itemnumber : null);
-                $delta['added']++;
-                $DB->insert_record('exelearning_grade_item', (object) [
-                    'exelearningid' => $exelearningid,
-                    'itemnumber'    => $itemnumber,
-                    'objectid'      => $d->objectid,
-                    'pageid'        => $d->pageid,
-                    'idevicetype'   => $d->idevicetype,
-                    'name'          => $name,
-                    'grademax'      => $instance->grademax ?? 100,
-                    'grademin'      => $instance->grademin ?? 0,
-                    'deleted'       => 0,
-                    'contenthash'   => $newhash,
-                    'timecreated'   => $now,
-                    'timemodified'  => $now,
-                ]);
+                $active[(int) $row->itemnumber] = $name;
+                continue;
             }
-            $seen[$d->objectid] = true;
 
+            // Moodle 5.x can only label grade items whose itemnumber is declared
+            // in the component mapping (gradeitems::MAX_ITEMNUMBER). Registering
+            // beyond that creates columns Moodle cannot name, breaking the
+            // completion-via-grade dropdown and Course overview labelling, so we
+            // stop registering further iDevices once the cap is reached.
+            if ($nextnum >= gradeitems::MAX_ITEMNUMBER) {
+                $delta['capped']++;
+                if (!$capwarned) {
+                    debugging(
+                        'mod_exelearning: package has more than '
+                            . gradeitems::MAX_ITEMNUMBER
+                            . ' gradable iDevices; the extra items are not registered '
+                            . 'as gradebook columns.',
+                        DEBUG_DEVELOPER
+                    );
+                    $capwarned = true;
+                }
+                continue;
+            }
+            // Backstop for rows stored before the identity rule (an accented id, say):
+            // the database's own comparison tells whether the insert would collide.
+            if ($DB->record_exists('exelearning_grade_item', ['exelearningid' => $instance->id, 'objectid' => $d->objectid])) {
+                $delta['unusable']++;
+                continue;
+            }
+            $nextnum++;
+            $name = grade_item_manager::format_name($instance, $d, $shared ? $nextnum : null);
+            $delta['added']++;
+            $DB->insert_record('exelearning_grade_item', (object) [
+                'exelearningid' => $instance->id,
+                'itemnumber'    => $nextnum,
+                'objectid'      => $d->objectid,
+                'pageid'        => $d->pageid,
+                'idevicetype'   => $d->idevicetype,
+                'name'          => $name,
+                'grademax'      => $instance->grademax ?? 100,
+                'grademin'      => $instance->grademin ?? 0,
+                'deleted'       => 0,
+                'contenthash'   => $newhash,
+                'timecreated'   => $now,
+                'timemodified'  => $now,
+            ]);
+            $active[$nextnum] = $name;
+        }
+        if ($delta['unusable'] > 0) {
+            debugging(
+                'mod_exelearning: ' . $delta['unusable'] . ' gradable iDevice(s) have an id that is repeated '
+                    . 'or unsupported; they are not registered as gradebook columns.',
+                DEBUG_DEVELOPER
+            );
+        }
+
+        // Rows whose iDevice was not seen. After a complete reading it is gone: mark
+        // the row deleted AND remove its gradebook column (marking our own row is not
+        // enough; the Moodle grade item only disappears when grade_update() is called
+        // with ['deleted' => true]). Grade history in grade_grades is preserved.
+        // After a partial or failed reading it may still be there: keep it, and give
+        // it the column the current grading model calls for, below.
+        foreach ($rows as $row) {
+            if ($row->deleted || isset($active[(int) $row->itemnumber])) {
+                continue;
+            }
+            if (!$complete) {
+                $active[(int) $row->itemnumber] = $row->name;
+                continue;
+            }
+            $delta['removed']++;
+            $row->deleted = 1;
+            $row->timemodified = time();
+            $DB->update_record('exelearning_grade_item', $row);
+            grade_update(
+                'mod/exelearning',
+                $instance->course,
+                'mod',
+                'exelearning',
+                $instance->id,
+                (int) $row->itemnumber,
+                null,
+                ['deleted' => true]
+            );
+        }
+
+        foreach ($active as $itemnumber => $name) {
             if ($grademodel === EXELEARNING_GRADEMODEL_OVERALL) {
                 // Overall only: do not expose per-iDevice columns in the gradebook
                 // (the row is kept for the attempts report).
@@ -270,6 +344,8 @@ final class grade_sync {
                     ['deleted' => true]
                 );
             } else {
+                // A locked column keeps its settings (GRADE_UPDATE_ITEM_LOCKED): the
+                // teacher locked it, and nothing here is worth overriding that.
                 grade_update(
                     'mod/exelearning',
                     $instance->course,
@@ -289,34 +365,31 @@ final class grade_sync {
             }
         }
 
-        // Mark previously-known items that are gone as deleted, AND remove their
-        // gradebook column. Marking our own row is not enough: the Moodle grade
-        // item only disappears from the gradebook when grade_update() is called
-        // with ['deleted' => true]. Grade history in grade_grades is preserved.
-        foreach ($existing as $objectid => $row) {
-            if (!isset($seen[$objectid]) && !$row->deleted) {
-                $delta['removed']++;
-                $row->deleted = 1;
-                $row->timemodified = time();
-                $DB->update_record('exelearning_grade_item', $row);
-                grade_update(
-                    'mod/exelearning',
-                    $instance->course,
-                    'mod',
-                    'exelearning',
-                    $instance->id,
-                    (int) $row->itemnumber,
-                    null,
-                    ['deleted' => true]
-                );
-            }
-        }
-
         // Place the overall and every per-iDevice column under the configured grade
         // category (DEC-19-01); grade_update() above cannot do this itself.
         grade_item_manager::apply_category($instance);
 
-        return $delta;
+        return true;
+    }
+
+    /**
+     * Identity of an iDevice id for the gradebook, or null when it cannot have one.
+     *
+     * eXeLearning generates the ids (`20250605150704QECQLQ`,
+     * `idevice-1779989968114-sevb8qqdy`), and the tracker reports scores under the
+     * id exactly as the package spells it. An id identifies a column only when it
+     * is 1 to 191 printable ASCII characters without spaces: longer ones do not fit
+     * the objectid column, and a shortened one would never match what the tracker
+     * sends. Two ids are the same identity when they differ only in ASCII case,
+     * because the unique (exelearningid, objectid) index ignores case on
+     * MySQL/MariaDB (and accents and trailing spaces, which the character rule
+     * excludes) but not on PostgreSQL: the rule must give one answer on both.
+     *
+     * @param string $objectid The id from content.xml or a stored row.
+     * @return string|null Identity key, or null for an unusable id.
+     */
+    private static function identity(string $objectid): ?string {
+        return preg_match('/^[\x21-\x7E]{1,191}$/', $objectid) ? strtolower($objectid) : null;
     }
 
     /**
@@ -372,6 +445,27 @@ final class grade_sync {
             'mod_exelearning',
             gradeitems::MAX_ITEMNUMBER
         ));
+    }
+
+    /**
+     * Queues teacher-facing warnings when the gradable iDevices of a package could
+     * not all be registered for reasons the teacher can fix in the package: an
+     * unreadable or malformed content.xml (no column was removed, some may be
+     * missing), or iDevices whose id is repeated or unsupported (they get no
+     * column, so their results are not graded rather than graded under another
+     * iDevice's column).
+     *
+     * @param array $delta From sync(): the "incomplete" and "unusable" keys.
+     * @return void
+     */
+    public static function warn_about_detection(array $delta): void {
+        if (!empty($delta['incomplete'])) {
+            \core\notification::warning(get_string('gradesyncincomplete', 'mod_exelearning'));
+        }
+        $unusable = (int) ($delta['unusable'] ?? 0);
+        if ($unusable > 0) {
+            \core\notification::warning(get_string('gradeitemidsunusable', 'mod_exelearning', $unusable));
+        }
     }
 
     /**

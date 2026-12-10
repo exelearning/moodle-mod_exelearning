@@ -156,6 +156,7 @@ function exelearning_add_instance($data, $mform = null) {
     // Warn the teacher if the package has more gradable iDevices than the gradebook
     // can register (the excess are dropped); the notice renders on the next page.
     exelearning_warn_if_grade_items_capped($delta);
+    \mod_exelearning\grades\grade_sync::warn_about_detection($delta);
 
     return $data->id;
 }
@@ -273,6 +274,7 @@ function exelearning_update_instance($data, $mform = null) {
 
         // Also warn if the package exceeds the gradebook item cap (excess iDevices dropped).
         exelearning_warn_if_grade_items_capped($delta);
+        \mod_exelearning\grades\grade_sync::warn_about_detection($delta);
 
         return true;
     } finally {

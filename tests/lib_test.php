@@ -720,7 +720,7 @@ final class lib_test extends advanced_testcase {
         // Re-syncing the unchanged package is a no-op delta.
         $delta = exelearning_sync_grade_items($instance->id, $contextid);
         $this->assertSame(
-            ['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0],
+            ['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0, 'unusable' => 0, 'incomplete' => 0],
             $delta
         );
 
@@ -750,29 +750,63 @@ final class lib_test extends advanced_testcase {
     }
 
     /**
-     * Builds an .elpx on disk whose single page holds one block per iDevice.
+     * Builds an .elpx on disk with one block per iDevice; see titled_manifest().
      *
-     * @param array $blocks List of [objectid, idevicetype, blockName or null to omit it].
+     * @param array $blocks List of [objectid, idevicetype, blockName or null to omit it, page name].
      * @return string Absolute path of the .elpx file.
      */
     protected function make_titled_package(array $blocks): string {
-        $structures = '';
-        foreach ($blocks as $i => [$objectid, $type, $title]) {
-            $structures .= '<odePagStructure><odePageId>page-1</odePageId>'
-                . '<odeBlockId>block-' . $i . '</odeBlockId>'
-                . ($title === null ? '' : '<blockName>' . htmlspecialchars($title, ENT_XML1) . '</blockName>')
-                . '<odeComponents><odeComponent><odePageId>page-1</odePageId>'
-                . '<odeBlockId>block-' . $i . '</odeBlockId>'
-                . '<odeIdeviceId>' . $objectid . '</odeIdeviceId>'
-                . '<odeIdeviceTypeName>' . $type . '</odeIdeviceTypeName>'
-                . '<jsonProperties>{"isScorm":1}</jsonProperties>'
-                . '</odeComponent></odeComponents></odePagStructure>';
+        return $this->make_package_from_xml($this->titled_manifest($blocks));
+    }
+
+    /**
+     * Builds a content.xml with one block per iDevice. Each block goes on the page
+     * named by its optional fourth element ('Page 1' by default); pages keep the
+     * order in which they first appear, and there is always at least one page.
+     *
+     * @param array $blocks List of [objectid, idevicetype, blockName or null to omit it, page name].
+     * @return string The content.xml document.
+     */
+    protected function titled_manifest(array $blocks): string {
+        $pages = ['Page 1' => []];
+        foreach ($blocks as $i => $block) {
+            $pages[$block[3] ?? 'Page 1'][$i] = $block;
         }
-        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
-            . '<ode xmlns="http://www.intef.es/xsd/ode" version="2.0"><odeNavStructures><odeNavStructure>'
-            . '<odePageId>page-1</odePageId><pageName>Page 1</pageName>'
-            . '<odePagStructures>' . $structures . '</odePagStructures>'
-            . '</odeNavStructure></odeNavStructures></ode>';
+        $nav = '';
+        $n = 0;
+        foreach ($pages as $pagename => $pageblocks) {
+            if ($pageblocks === [] && $n > 0) {
+                continue;
+            }
+            $pageid = 'page-' . (++$n);
+            $structures = '';
+            foreach ($pageblocks as $i => [$objectid, $type, $title]) {
+                $structures .= '<odePagStructure><odePageId>' . $pageid . '</odePageId>'
+                    . '<odeBlockId>block-' . $i . '</odeBlockId>'
+                    . ($title === null ? '' : '<blockName>' . htmlspecialchars($title, ENT_XML1) . '</blockName>')
+                    . '<odeComponents><odeComponent><odePageId>' . $pageid . '</odePageId>'
+                    . '<odeBlockId>block-' . $i . '</odeBlockId>'
+                    . '<odeIdeviceId>' . htmlspecialchars($objectid, ENT_XML1) . '</odeIdeviceId>'
+                    . '<odeIdeviceTypeName>' . $type . '</odeIdeviceTypeName>'
+                    . '<jsonProperties>{"isScorm":1}</jsonProperties>'
+                    . '</odeComponent></odeComponents></odePagStructure>';
+            }
+            $nav .= '<odeNavStructure><odePageId>' . $pageid . '</odePageId>'
+                . '<pageName>' . htmlspecialchars($pagename, ENT_XML1) . '</pageName>'
+                . '<odePagStructures>' . $structures . '</odePagStructures></odeNavStructure>';
+        }
+        return '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<ode xmlns="http://www.intef.es/xsd/ode" version="2.0"><odeNavStructures>'
+            . $nav . '</odeNavStructures></ode>';
+    }
+
+    /**
+     * Builds an .elpx on disk from a content.xml document.
+     *
+     * @param string $xml The content.xml document, well-formed or not.
+     * @return string Absolute path of the .elpx file.
+     */
+    protected function make_package_from_xml(string $xml): string {
         $stage = make_request_directory();
         file_put_contents($stage . '/content.xml', $xml);
         file_put_contents($stage . '/index.html', '<html><body></body></html>');
@@ -856,7 +890,8 @@ final class lib_test extends advanced_testcase {
             ['idevice-guess-1', 'guess', 'Guess it'],
         ]);
 
-        $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0], $delta);
+        $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0, 'unusable' => 0,
+            'incomplete' => 0], $delta);
         $this->assertEquals(
             $before,
             $DB->get_records_menu('exelearning_grade_item', ['exelearningid' => $instance->id], '', 'objectid, itemnumber')
@@ -877,6 +912,17 @@ final class lib_test extends advanced_testcase {
      * @return array The sync delta.
      */
     protected function resync_with_package(\stdClass $instance, array $blocks): array {
+        return $this->resync_with_xml($instance, $this->titled_manifest($blocks));
+    }
+
+    /**
+     * Replaces the activity's package with one whose content.xml is $xml and re-syncs.
+     *
+     * @param \stdClass $instance The exelearning instance.
+     * @param string $xml The content.xml document, well-formed or not.
+     * @return array The sync delta.
+     */
+    protected function resync_with_xml(\stdClass $instance, string $xml): array {
         $cm = get_coursemodule_from_instance('exelearning', $instance->id);
         $context = \context_module::instance($cm->id);
         $fs = get_file_storage();
@@ -884,7 +930,7 @@ final class lib_test extends advanced_testcase {
         $fs->create_file_from_pathname([
             'contextid' => $context->id, 'component' => 'mod_exelearning', 'filearea' => 'package',
             'itemid' => 0, 'filepath' => '/', 'filename' => 'titled.elpx',
-        ], $this->make_titled_package($blocks));
+        ], $this->make_package_from_xml($xml));
         return exelearning_sync_grade_items($instance->id, $context->id);
     }
 
@@ -916,14 +962,16 @@ final class lib_test extends advanced_testcase {
 
         $delta = $this->resync_with_package($instance, [$kept]);
 
-        $this->assertSame(['added' => 0, 'removed' => 1, 'changed' => 0, 'capped' => 0], $delta);
+        $this->assertSame(['added' => 0, 'removed' => 1, 'changed' => 0, 'capped' => 0, 'unusable' => 0,
+            'incomplete' => 0], $delta);
         $this->assertSame(1, (int) $row('idevice-guess-1')->deleted);
         $this->assertSame(0, (int) $row('idevice-tf-1')->deleted);
         $this->assertSame([(int) $itemnumbers['idevice-tf-1']], array_keys($this->gradebook_column_names($instance)));
 
         $delta = $this->resync_with_package($instance, [$kept, $dropped, ['idevice-form-1', 'form', 'New']]);
 
-        $this->assertSame(['added' => 1, 'removed' => 0, 'changed' => 1, 'capped' => 0], $delta);
+        $this->assertSame(['added' => 1, 'removed' => 0, 'changed' => 1, 'capped' => 0, 'unusable' => 0,
+            'incomplete' => 0], $delta);
         $this->assertSame(0, (int) $row('idevice-guess-1')->deleted);
         $this->assertSame((int) $itemnumbers['idevice-guess-1'], (int) $row('idevice-guess-1')->itemnumber);
         $this->assertCount(3, $this->gradebook_column_names($instance));
@@ -946,7 +994,8 @@ final class lib_test extends advanced_testcase {
 
         $delta = $this->resync_with_package($instance, []);
 
-        $this->assertSame(['added' => 0, 'removed' => 2, 'changed' => 0, 'capped' => 0], $delta);
+        $this->assertSame(['added' => 0, 'removed' => 2, 'changed' => 0, 'capped' => 0, 'unusable' => 0,
+            'incomplete' => 0], $delta);
         $this->assertSame([], $this->gradebook_column_names($instance));
         $this->assertSame(2, $DB->count_records('exelearning_grade_item', ['exelearningid' => $instance->id, 'deleted' => 1]));
     }
@@ -973,23 +1022,24 @@ final class lib_test extends advanced_testcase {
         // Moodle's zip packer reports the unreadable archive.
         $this->assertDebuggingCalled();
 
-        $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0], $delta);
+        $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0, 'unusable' => 0,
+            'incomplete' => 1], $delta);
         $this->assertCount(1, $this->gradebook_column_names($instance));
         $this->assertSame(0, $DB->count_records('exelearning_grade_item', ['exelearningid' => $instance->id, 'deleted' => 1]));
     }
 
     /**
-     * Two iDevices with the same id in content.xml would need two rows with the same
-     * objectid, which the unique index refuses: the first one is registered and the
-     * repeat is skipped with a developer warning, instead of the sync failing. The
-     * iDevices after the repeat are still registered.
+     * Two iDevices that share an id, on the same page or on different pages, cannot
+     * be told apart: the tracker keys every score by the id, so one column would get
+     * whichever score the browser reported last. Neither is registered, the delta
+     * counts both as unusable, and the iDevices after them are still registered.
      */
-    public function test_sync_registers_a_repeated_idevice_id_once(): void {
+    public function test_sync_does_not_register_a_repeated_idevice_id(): void {
         global $DB;
         $instance = $this->create_activity([
             'packagefilepath' => $this->make_titled_package([
                 ['idevice-dup', 'trueorfalse', 'First'],
-                ['idevice-dup', 'guess', 'Repeat'],
+                ['idevice-dup', 'guess', 'Repeat', 'Page 2'],
                 ['idevice-after', 'form', 'After'],
             ]),
             'name' => 'Unit',
@@ -997,39 +1047,451 @@ final class lib_test extends advanced_testcase {
         ]);
         $this->assertDebuggingCalled();
 
-        $types = $DB->get_records_menu(
+        $this->assertSame(['idevice-after' => 'form'], $DB->get_records_menu(
             'exelearning_grade_item',
             ['exelearningid' => $instance->id],
-            '',
+            'itemnumber ASC',
             'objectid, idevicetype'
-        );
-        $this->assertSame(['idevice-dup' => 'trueorfalse', 'idevice-after' => 'form'], $types);
-        $this->assertSame(
-            ['Unit · Page 1 · First', 'Unit · Page 1 · After'],
-            array_values($this->gradebook_column_names($instance))
-        );
+        ));
+        $this->assertSame(['Unit · Page 1 · After'], array_values($this->gradebook_column_names($instance)));
+
+        $delta = $this->resync_with_package($instance, [
+            ['idevice-dup', 'guess', 'Repeat'],
+            ['idevice-dup', 'trueorfalse', 'First'],
+            ['idevice-after', 'form', 'After'],
+        ]);
+        $this->assertDebuggingCalled();
+        $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0, 'unusable' => 2,
+            'incomplete' => 0], $delta);
     }
 
     /**
-     * Ids longer than the objectid column are clamped to it, so two ids that only
-     * differ after the limit become the same id: registered once, as above.
+     * A registered iDevice whose id becomes repeated loses its column like a removed
+     * one, whatever the order of the repeats, and gets it back with the same
+     * itemnumber once the id is unique again.
      */
-    public function test_sync_registers_ids_equal_after_clamping_once(): void {
+    public function test_sync_removes_an_id_once_it_is_repeated_and_restores_it(): void {
         global $DB;
-        $prefix = str_repeat('a', 191);
         $instance = $this->create_activity([
             'packagefilepath' => $this->make_titled_package([
-                [$prefix . '1', 'trueorfalse', 'First'],
-                [$prefix . '2', 'guess', 'Second'],
+                ['idevice-x', 'trueorfalse', 'X'],
+                ['idevice-y', 'guess', 'Y'],
+            ]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $itemnumber = (int) $DB->get_field('exelearning_grade_item', 'itemnumber', [
+            'exelearningid' => $instance->id, 'objectid' => 'idevice-x',
+        ], MUST_EXIST);
+
+        foreach ([['guess', 'trueorfalse'], ['trueorfalse', 'guess']] as $i => [$first, $second]) {
+            $delta = $this->resync_with_package($instance, [
+                ['idevice-x', $first, 'X'],
+                ['idevice-y', 'guess', 'Y'],
+                ['idevice-x', $second, 'X again'],
+            ]);
+            $this->assertDebuggingCalled();
+            $this->assertSame(['added' => 0, 'removed' => $i === 0 ? 1 : 0, 'changed' => 0, 'capped' => 0,
+                'unusable' => 2, 'incomplete' => 0], $delta);
+            $this->assertArrayNotHasKey($itemnumber, $this->gradebook_column_names($instance));
+        }
+
+        $delta = $this->resync_with_package($instance, [
+            ['idevice-x', 'trueorfalse', 'X'],
+            ['idevice-y', 'guess', 'Y'],
+        ]);
+        $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 1, 'capped' => 0, 'unusable' => 0,
+            'incomplete' => 0], $delta);
+        $this->assertArrayHasKey($itemnumber, $this->gradebook_column_names($instance));
+        $this->assertSame(1, $DB->count_records('exelearning_grade_item', ['exelearningid' => $instance->id,
+            'objectid' => 'idevice-x', 'deleted' => 0]));
+    }
+
+    /**
+     * An id longer than the objectid column, or one with spaces or non-ASCII
+     * characters, cannot identify a column on every database. A shortened id would
+     * never match the id the tracker sends, and two ids that only differ after the
+     * limit would become one. Such iDevices are not registered; an id of exactly
+     * 191 characters still is.
+     */
+    public function test_sync_does_not_register_unusable_idevice_ids(): void {
+        global $DB;
+        $prefix = str_repeat('a', 191);
+        $longest = str_repeat('b', 191);
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([
+                [$prefix . '1', 'trueorfalse', 'Long 1'],
+                [$prefix . '2', 'guess', 'Long 2'],
+                ['idévice-1', 'form', 'Accent'],
+                ['idevice 2', 'form', 'Space'],
+                ['日本-3', 'form', 'Multibyte'],
+                [$longest, 'trueorfalse', 'Longest'],
+                ['idevice-ok', 'guess', 'Ok'],
             ]),
             'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
         ]);
         $this->assertDebuggingCalled();
 
-        $rows = $DB->get_records('exelearning_grade_item', ['exelearningid' => $instance->id]);
-        $this->assertCount(1, $rows);
-        $this->assertSame($prefix, reset($rows)->objectid);
+        $this->assertSame([$longest, 'idevice-ok'], $DB->get_fieldset_select(
+            'exelearning_grade_item',
+            'objectid',
+            'exelearningid = ? ORDER BY itemnumber',
+            [$instance->id]
+        ));
+        $this->assertCount(2, $this->gradebook_column_names($instance));
+    }
+
+    /**
+     * MySQL and MariaDB compare ids without case in the unique index, PostgreSQL
+     * does not. Ids that only differ in case are one identity on both: within a
+     * package they are repeated ids, and across packages the stored row is reused
+     * (same itemnumber) and takes the new spelling, which the tracker will send.
+     */
+    public function test_sync_treats_ids_differing_only_in_case_as_one_identity(): void {
+        global $DB;
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([
+                ['idevice-ABC', 'trueorfalse', 'Upper'],
+                ['idevice-Case', 'guess', 'Mixed'],
+                ['idevice-case', 'guess', 'Lower'],
+            ]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $this->assertDebuggingCalled();
+        $before = $DB->get_records('exelearning_grade_item', ['exelearningid' => $instance->id], 'itemnumber');
+        $this->assertSame(['idevice-ABC'], array_column($before, 'objectid'));
+
+        $delta = $this->resync_with_package($instance, [['idevice-abc', 'trueorfalse', 'Upper']]);
+
+        $this->assertSame(0, $delta['added'] + $delta['removed'] + $delta['unusable']);
+        $after = $DB->get_records('exelearning_grade_item', ['exelearningid' => $instance->id], 'itemnumber');
+        $this->assertSame(array_keys($before), array_keys($after));
+        $this->assertSame('idevice-abc', reset($after)->objectid);
+        $this->assertSame(reset($before)->itemnumber, reset($after)->itemnumber);
+    }
+
+    /**
+     * A row stored before the identity rule may hold an id that the database
+     * compares more loosely than the rule (MySQL and MariaDB ignore accents). The
+     * sync asks the database before inserting, so such a collision skips the new
+     * iDevice instead of failing; PostgreSQL, which compares exactly, registers it.
+     */
+    public function test_sync_asks_the_database_before_inserting_an_id(): void {
+        global $DB;
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([['idevice-kept', 'trueorfalse', 'Kept']]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $DB->insert_record('exelearning_grade_item', (object) [
+            'exelearningid' => $instance->id, 'itemnumber' => 7, 'objectid' => 'idévice-legacy',
+            'idevicetype' => 'form', 'name' => 'Legacy', 'grademax' => 100, 'grademin' => 0,
+            'deleted' => 1, 'timecreated' => time(), 'timemodified' => time(),
+        ]);
+
+        $delta = $this->resync_with_package($instance, [
+            ['idevice-kept', 'trueorfalse', 'Kept'],
+            ['idevice-legacy', 'form', 'Legacy'],
+        ]);
+
+        $loose = $DB->get_dbfamily() === 'mysql';
+        if ($loose) {
+            $this->assertDebuggingCalled();
+        }
+        $this->assertSame($loose ? 0 : 1, $delta['added']);
+        $this->assertSame($loose ? 1 : 0, $delta['unusable']);
+        $this->assertSame($loose ? 2 : 3, $DB->count_records('exelearning_grade_item', [
+            'exelearningid' => $instance->id,
+        ]));
+    }
+
+    /**
+     * Scores reach the column of the id they are reported under, exactly: numeric
+     * looking ids keep their own columns, and an id that was too long to register is
+     * not credited to anything, not even to a column whose id is its prefix.
+     */
+    public function test_tracked_scores_follow_the_exact_registered_id(): void {
+        global $DB;
+        $long = str_repeat('l', 200);
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([
+                ['12345', 'trueorfalse', 'Number'],
+                ['012345', 'guess', 'Padded'],
+                ['1e3', 'form', 'Exponent'],
+                [$long, 'form', 'Too long'],
+                [substr($long, 0, 191), 'guess', 'Prefix'],
+            ]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $this->assertDebuggingCalled();
+        $items = $DB->get_records_menu('exelearning_grade_item', ['exelearningid' => $instance->id], '', 'objectid, itemnumber');
+        $this->assertCount(4, $items);
+        $cm = get_coursemodule_from_instance('exelearning', $instance->id, 0, false, MUST_EXIST);
+        $course = $DB->get_record('course', ['id' => $instance->course], '*', MUST_EXIST);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+
+        $result = \mod_exelearning\local\track::ingest($instance, $course, $cm, $student->id, [
+            'session' => 'ids',
+            // The overall is recomputed from the registered ids only: (80 + 40 + 20) / 3.
+            'cmi' => ['cmi.core.score.raw' => '46.67', 'cmi.core.lesson_status' => 'completed'],
+            'itemscores' => [
+                '12345' => ['scorepct' => 80, 'weighted' => 25],
+                '012345' => ['scorepct' => 40, 'weighted' => 25],
+                '1e3' => ['scorepct' => 20, 'weighted' => 25],
+                $long => ['scorepct' => 100, 'weighted' => 25],
+            ],
+        ], false);
+        $this->assertTrue($result['ok']);
+
+        $grades = grade_get_grades($instance->course, 'mod', 'exelearning', $instance->id, $student->id);
+        $grade = function (string $objectid) use ($grades, $items, $student): ?float {
+            $value = $grades->items[$items[$objectid]]->grades[$student->id]->grade ?? null;
+            return $value === null ? null : (float) $value;
+        };
+        $this->assertEqualsWithDelta(80.0, $grade('12345'), 0.001);
+        $this->assertEqualsWithDelta(40.0, $grade('012345'), 0.001);
+        $this->assertEqualsWithDelta(20.0, $grade('1e3'), 0.001);
+        $this->assertNull($grade(substr($long, 0, 191)));
+        $this->assertSame(3, $DB->count_records_select(
+            'exelearning_attempt',
+            'exelearningid = ? AND userid = ? AND itemnumber > 0',
+            [$instance->id, $student->id]
+        ));
+    }
+
+    /**
+     * A content.xml that is not well-formed goes through the legacy token scan,
+     * which can miss iDevices: what it finds is registered, but no column is
+     * removed on its strength, and the delta reports the reading as incomplete.
+     */
+    public function test_sync_keeps_columns_when_content_xml_is_malformed(): void {
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([
+                ['idevice-tf-1', 'trueorfalse', 'First'],
+                ['idevice-guess-1', 'guess', 'Second'],
+            ]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+
+        $xml = $this->titled_manifest([
+            ['idevice-tf-1', 'trueorfalse', 'First'],
+            ['idevice-new-1', 'form', 'New'],
+        ]) . '<unclosed>';
+        $delta = $this->resync_with_xml($instance, $xml);
+        $this->assertDebuggingCalled();
+
+        $this->assertSame(['added' => 1, 'removed' => 0, 'changed' => 1, 'capped' => 0, 'unusable' => 0,
+            'incomplete' => 1], $delta);
+        $this->assertCount(3, $this->gradebook_column_names($instance));
+    }
+
+    /**
+     * A well-formed content.xml that cannot be a manifest (rejected for declaring
+     * entities, or with no page) gives no reading at all: nothing is added from its
+     * raw text and nothing is removed.
+     *
+     * @dataProvider unusable_manifest_provider
+     * @param string $xml The content.xml document.
+     */
+    public function test_sync_ignores_a_manifest_it_cannot_trust(string $xml): void {
+        global $DB;
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([['idevice-tf-1', 'trueorfalse', 'First']]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+
+        $delta = $this->resync_with_xml($instance, $xml);
+        $this->assertDebuggingCalled();
+
+        $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0, 'unusable' => 0,
+            'incomplete' => 1], $delta);
         $this->assertCount(1, $this->gradebook_column_names($instance));
+        $this->assertSame(['idevice-tf-1'], $DB->get_fieldset_select(
+            'exelearning_grade_item',
+            'objectid',
+            'exelearningid = ? AND deleted = 0',
+            [$instance->id]
+        ));
+    }
+
+    /**
+     * Manifests that sync must not read.
+     *
+     * @return array
+     */
+    public static function unusable_manifest_provider(): array {
+        $entities = '<?xml version="1.0"?><!DOCTYPE ode [<!ENTITY x "y">]>'
+            . '<ode><odeNavStructures><odeNavStructure><odePageId>page-1</odePageId>'
+            . '<odeIdeviceId>idevice-new-1</odeIdeviceId><odeIdeviceTypeName>form</odeIdeviceTypeName>'
+            . '<jsonProperties>{"isScorm":1}</jsonProperties></odeNavStructure></odeNavStructures></ode>';
+        return [
+            'internal entities' => [$entities],
+            'no page' => ['<ode/>'],
+            'not an ode root' => ['<html><odePageId>page-1</odePageId></html>'],
+        ];
+    }
+
+    /**
+     * When the package cannot be read, the grading model still decides which
+     * columns the kept rows have: switching to OVERALL hides them, and switching
+     * back to PER-ITEM restores them under their stored names.
+     */
+    public function test_grading_model_applies_to_kept_columns_when_detection_fails(): void {
+        global $DB;
+        $instance = $this->create_activity([
+            'name' => 'Unit',
+            'packagefilepath' => $this->make_titled_package([
+                ['idevice-tf-1', 'trueorfalse', 'First'],
+                ['idevice-guess-1', 'guess', 'Second'],
+            ]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $names = $this->gradebook_column_names($instance);
+
+        $this->resync_with_xml($instance, '<ode/>');
+        $this->assertDebuggingCalled();
+        $DB->set_field('exelearning', 'grademodel', EXELEARNING_GRADEMODEL_OVERALL, ['id' => $instance->id]);
+        exelearning_sync_grade_items($instance->id);
+        $this->assertDebuggingCalled();
+        $this->assertSame([0 => 'Unit'], $this->gradebook_column_names($instance));
+
+        $DB->set_field('exelearning', 'grademodel', EXELEARNING_GRADEMODEL_PERITEM, ['id' => $instance->id]);
+        exelearning_sync_grade_items($instance->id);
+        $this->assertDebuggingCalled();
+        $this->assertSame($names, $this->gradebook_column_names($instance));
+    }
+
+    /**
+     * An ungraded activity is marked as scanned too, so the view.php self-heal does
+     * not take the package lock and run a sync on every visit.
+     */
+    public function test_sync_marks_an_ungraded_activity_as_scanned(): void {
+        global $DB;
+        $instance = $this->create_activity(['gradeenabled' => 0]);
+
+        $this->assertSame(
+            max((int) $instance->revision, 1),
+            (int) $DB->get_field('exelearning', 'gradesyncrev', ['id' => $instance->id])
+        );
+    }
+
+    /**
+     * Syncing the same package again changes nothing: no delta, the same grade item
+     * rows and the same gradebook columns.
+     */
+    public function test_repeated_sync_changes_nothing(): void {
+        global $DB;
+        $blocks = [
+            ['idevice-tf-1', 'trueorfalse', 'Same'],
+            ['idevice-guess-1', 'guess', 'Same'],
+            ['idevice-form-1', 'form', null, 'Page 2'],
+        ];
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package($blocks),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $snapshot = fn(): array => [
+            $DB->get_records(
+                'exelearning_grade_item',
+                ['exelearningid' => $instance->id],
+                'itemnumber',
+                'id, itemnumber, objectid, pageid, idevicetype, name, deleted, contenthash'
+            ),
+            $DB->get_records(
+                'grade_items',
+                ['itemmodule' => 'exelearning', 'iteminstance' => $instance->id],
+                'itemnumber',
+                'id, itemnumber, itemname, hidden, grademax, grademin, categoryid'
+            ),
+        ];
+        $before = $snapshot();
+
+        $delta = $this->resync_with_package($instance, $blocks);
+
+        $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0, 'unusable' => 0,
+            'incomplete' => 0], $delta);
+        $this->assertEquals($before, $snapshot());
+    }
+
+    /**
+     * Learners' attempts survive a package that drops every gradable iDevice: the
+     * columns go, the attempt history stays, and the teacher is warned with a link
+     * to the attempts report. The iDevices come back with their itemnumbers.
+     */
+    public function test_attempts_survive_removing_every_gradable_idevice(): void {
+        global $DB;
+        $blocks = [
+            ['idevice-tf-1', 'trueorfalse', 'First'],
+            ['idevice-guess-1', 'guess', 'Second'],
+        ];
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package($blocks),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $items = $DB->get_records_menu('exelearning_grade_item', ['exelearningid' => $instance->id], '', 'objectid, itemnumber');
+        $cm = get_coursemodule_from_instance('exelearning', $instance->id, 0, false, MUST_EXIST);
+        $course = $DB->get_record('course', ['id' => $instance->course], '*', MUST_EXIST);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        \mod_exelearning\local\track::ingest($instance, $course, $cm, $student->id, [
+            'session' => 'before',
+            'cmi' => ['cmi.core.score.raw' => '60', 'cmi.core.lesson_status' => 'completed'],
+            'itemscores' => [
+                'idevice-tf-1' => ['scorepct' => 100, 'weighted' => 50],
+                'idevice-guess-1' => ['scorepct' => 20, 'weighted' => 50],
+            ],
+        ], false);
+        $attempts = $DB->get_records('exelearning_attempt', ['exelearningid' => $instance->id], 'id');
+        $this->assertCount(3, $attempts);
+
+        $delta = $this->resync_with_package($instance, []);
+        \core\notification::fetch();
+        exelearning_warn_if_grades_stale($instance->id, $delta, $cm->id);
+        $notices = \core\notification::fetch();
+
+        $this->assertSame(2, $delta['removed']);
+        $this->assertSame([], $this->gradebook_column_names($instance));
+        $this->assertEquals($attempts, $DB->get_records('exelearning_attempt', ['exelearningid' => $instance->id], 'id'));
+        $this->assertCount(1, $notices);
+        $report = (new \moodle_url('/mod/exelearning/report.php', ['id' => $cm->id]))->out();
+        $this->assertStringContainsString($report, $notices[0]->get_message());
+
+        $delta = $this->resync_with_package($instance, $blocks);
+        $this->assertSame(2, $delta['changed']);
+        $this->assertSame(array_map('intval', array_values($items)), array_keys($this->gradebook_column_names($instance)));
+    }
+
+    /**
+     * The overall column of an OVERALL activity is named after the activity without
+     * its markup and carries the activity's grade to pass.
+     */
+    public function test_overall_column_name_and_grade_to_pass(): void {
+        global $DB;
+        $instance = $this->create_activity([
+            'name' => '<b>Unit</b> <script>alert(1)</script>one',
+            'grademodel' => EXELEARNING_GRADEMODEL_OVERALL,
+            'gradepass' => 40,
+        ]);
+
+        $overall = $DB->get_record('grade_items', [
+            'itemmodule' => 'exelearning', 'iteminstance' => $instance->id, 'itemnumber' => 0,
+        ], '*', MUST_EXIST);
+        $this->assertSame('Unit alert(1)one', $overall->itemname);
+        $this->assertEqualsWithDelta(40.0, (float) $overall->gradepass, 0.0001);
+    }
+
+    /**
+     * Teacher notices for an unreliable reading: one for an incomplete content.xml
+     * and one counting the iDevices with unusable ids; nothing otherwise.
+     */
+    public function test_warn_about_detection(): void {
+        $this->create_activity();
+        $warn = function (array $delta): array {
+            \core\notification::fetch();
+            \mod_exelearning\grades\grade_sync::warn_about_detection($delta);
+            return array_map(fn($n) => $n->get_message(), \core\notification::fetch());
+        };
+
+        $this->assertSame([], $warn(['unusable' => 0, 'incomplete' => 0]));
+        $this->assertSame([get_string('gradesyncincomplete', 'mod_exelearning')], $warn(['incomplete' => 1]));
+        $this->assertSame([get_string('gradeitemidsunusable', 'mod_exelearning', 3)], $warn(['unusable' => 3]));
     }
 
     /**
@@ -1087,24 +1549,6 @@ final class lib_test extends advanced_testcase {
                 "revision $revision"
             );
         }
-    }
-
-    /**
-     * A package-controlled iDevice id longer than its char(191) column is clamped
-     * to the column width instead of failing the sync (B5, DEC-34-01).
-     */
-    public function test_sync_clamps_overlong_idevice_ids(): void {
-        global $DB;
-        $long = str_repeat('o', 200);
-
-        $instance = $this->create_activity([
-            'packagefilepath' => $this->make_titled_package([[$long, 'trueorfalse', 'Long id']]),
-        ]);
-
-        $this->assertSame(
-            [substr($long, 0, 191)],
-            $DB->get_fieldset_select('exelearning_grade_item', 'objectid', 'exelearningid = ?', [$instance->id])
-        );
     }
 
     /**
@@ -1188,12 +1632,12 @@ final class lib_test extends advanced_testcase {
 
         // No overflow: silent.
         \core\notification::fetch();
-        exelearning_warn_if_grade_items_capped(['capped' => 0]);
+        exelearning_warn_if_grade_items_capped(['capped' => 0, 'unusable' => 0, 'incomplete' => 0]);
         $this->assertCount(0, \core\notification::fetch());
 
         // Overflow: exactly one warning.
         \core\notification::fetch();
-        exelearning_warn_if_grade_items_capped(['capped' => 3]);
+        exelearning_warn_if_grade_items_capped(['capped' => 3, 'unusable' => 0, 'incomplete' => 0]);
         $this->assertCount(1, \core\notification::fetch());
     }
 

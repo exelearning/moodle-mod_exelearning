@@ -163,7 +163,13 @@ final class package_manager {
                 }
             }
             if ((int) $current->gradesyncrev < max($instance->revision, 1)) {
-                \exelearning_sync_grade_items((int) $instance->id, $contextid);
+                try {
+                    \exelearning_sync_grade_items((int) $instance->id, $contextid);
+                } catch (\moodle_exception $e) {
+                    // The sync rolled back and left the revision unmarked, so the next
+                    // view tries again; the learner still gets the content now.
+                    debugging('mod_exelearning: view self-heal could not sync grade items: ' . $e->getMessage(), DEBUG_DEVELOPER);
+                }
             }
             return $entry;
         } finally {
