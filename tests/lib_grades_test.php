@@ -122,6 +122,45 @@ final class lib_grades_test extends advanced_testcase {
     }
 
     /**
+     * The real activity form, not only its helper: core rejects completion on a
+     * per-iDevice item, the plugin accepts it while that item is a gradebook column,
+     * and keeps core's error when the same submission switches grading off or picks
+     * an item that is not registered.
+     */
+    public function test_mod_form_validation_of_completion_by_grade(): void {
+        global $CFG, $PAGE;
+        require_once($CFG->dirroot . '/course/modlib.php');
+        require_once($CFG->dirroot . '/mod/exelearning/mod_form.php');
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course(['enablecompletion' => 1]);
+        $instance = $this->getDataGenerator()->get_plugin_generator('mod_exelearning')
+            ->create_instance(['course' => $course->id, 'grademodel' => EXELEARNING_GRADEMODEL_PERITEM]);
+        $cm = get_coursemodule_from_instance('exelearning', $instance->id, 0, false, MUST_EXIST);
+        [$cm, , , $current, $section] = get_moduleinfo_data($cm, $course);
+        $PAGE->set_course($course);
+        $PAGE->set_url('/course/modedit.php', ['update' => $cm->id]);
+        $form = new \mod_exelearning_mod_form($current, $section->section, $cm, $course);
+        $submit = fn(array $changes): array => $form->validation(array_merge((array) $current, [
+            // As the browser posts it when no restriction is set.
+            'availabilityconditionsjson' => '',
+            'completion' => COMPLETION_TRACKING_AUTOMATIC,
+            'completionusegrade' => 1,
+            'completionpassgrade' => 0,
+            'completiongradeitemnumber' => '1',
+            'gradeenabled' => '1',
+            'grademodel' => (string) EXELEARNING_GRADEMODEL_PERITEM,
+        ], $changes), []);
+
+        $this->assertArrayNotHasKey('completionpassgrade', $submit([]));
+        $this->assertArrayHasKey('completionpassgrade', $submit(['gradeenabled' => '0']));
+        $this->assertArrayHasKey('completionpassgrade', $submit(['completiongradeitemnumber' => '99']));
+        $this->assertArrayHasKey('completionpassgrade', $submit([
+            'grademodel' => (string) EXELEARNING_GRADEMODEL_OVERALL,
+        ]));
+    }
+
+    /**
      * The completion-grade relaxation behaves on real form submissions: values
      * arrive as strings, the overall item is a column only in OVERALL mode, no
      * item is one when grading is switched off, a brand-new activity (id 0) cannot
