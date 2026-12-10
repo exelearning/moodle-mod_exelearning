@@ -24,20 +24,47 @@ if [ ! -f "$MOODLE/phpunit.xml" ]; then
     exit 1
 fi
 
-# Infection needs a coverage driver for its initial run.
+# Infection 0.35 needs PHP 8.3. This applies to the tool only: the plugin still
+# supports the older PHP versions listed in DEVELOPMENT.md.
+php -r 'exit(PHP_VERSION_ID >= 80300 ? 0 : 1);' || {
+    echo "[mutation] Infection $INFECTION_VERSION needs PHP 8.3 or later; this CLI runs PHP $(php -r 'echo PHP_VERSION;')." >&2
+    exit 1
+}
+
+# Infection needs a coverage driver for its initial run (it sets XDEBUG_MODE
+# to coverage itself when xdebug is the driver).
 if ! php -m | grep -qiE '^(pcov|xdebug)$'; then
     echo "[mutation] neither pcov nor xdebug is loaded in the CLI PHP." >&2
     exit 1
 fi
 
+# One run at a time: every run resets the site's single PHPUnit database and
+# dataroot, and rewrites the plugin's phpunit.xml below.
+mkdir -p "$PLUGIN/build/infection"
+exec 9>"$PLUGIN/build/infection/.lock"
+flock -n 9 || {
+    echo "[mutation] another mutation run is using this Moodle site; wait for it to finish." >&2
+    exit 1
+}
+
+verified() {
+    echo "$INFECTION_SHA256  $1" | sha256sum -c - >/dev/null 2>&1
+}
 if [ ! -f "$PHAR" ]; then
     echo "[mutation] downloading Infection $INFECTION_VERSION..."
     mkdir -p "$(dirname "$PHAR")"
-    curl -fsSL -o "$PHAR" \
+    curl -fsSL -o "$PHAR.part" \
         "https://github.com/infection/infection/releases/download/$INFECTION_VERSION/infection.phar"
+    # Verified before it takes the PHAR's place, so a bad download is never run.
+    verified "$PHAR.part" || {
+        rm -f "$PHAR.part"
+        echo "[mutation] the downloaded Infection PHAR does not match its pinned checksum." >&2
+        exit 1
+    }
+    mv "$PHAR.part" "$PHAR"
 fi
-# Checked on every run, not only after a download.
-echo "$INFECTION_SHA256  $PHAR" | sha256sum -c - >/dev/null || {
+# Checked on every run too: a PHAR changed after its download is never run.
+verified "$PHAR" || {
     rm -f "$PHAR"
     echo "[mutation] checksum mismatch for the Infection PHAR; removed it, run again to download it." >&2
     exit 1
@@ -47,8 +74,20 @@ echo "$INFECTION_SHA256  $PHAR" | sha256sum -c - >/dev/null || {
 # suite is just this plugin's tests. Infection must use it: it replaces the
 # test suites for every mutant, so the plugin cannot be selected with --testsuite.
 # Its bootstrap is pointed at scripts/infection-bootstrap.php, which restores
-# PHP's native file:// wrapper once the mutant is loaded (see that file).
+# PHP's native file:// wrapper once the mutant is loaded (see that file). The
+# configuration Moodle wrote is put back when the run ends, fails or is
+# interrupted; even if that is skipped (kill -9), the next run rebuilds it, and
+# the changed bootstrap only loads Moodle's own outside Infection.
 php "$MOODLE/admin/tool/phpunit/cli/util.php" --buildcomponentconfigs >/dev/null
+cp "$PLUGIN/phpunit.xml" "$PLUGIN/build/infection/phpunit.xml.orig"
+restore_config() {
+    status=$?
+    mv -f "$PLUGIN/build/infection/phpunit.xml.orig" "$PLUGIN/phpunit.xml"
+    exit "$status"
+}
+trap restore_config EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 sed 's#bootstrap="[^"]*"#bootstrap="scripts/infection-bootstrap.php"#' \
     "$PLUGIN/phpunit.xml" > "$PLUGIN/phpunit.xml.tmp"
 mv "$PLUGIN/phpunit.xml.tmp" "$PLUGIN/phpunit.xml"
@@ -58,4 +97,4 @@ mv "$PLUGIN/phpunit.xml.tmp" "$PLUGIN/phpunit.xml"
 cd "$PLUGIN"
 # A run that mutates nothing writes no report: never leave an older one behind.
 rm -f build/infection/infection.* build/infection/summary.* build/infection/per-mutator.md
-exec php "$PHAR" --no-interaction --only-covering-test-cases "$@"
+php "$PHAR" --no-interaction --only-covering-test-cases "$@"
