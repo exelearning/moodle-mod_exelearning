@@ -170,16 +170,22 @@ CI shards in `.github/workflows/mutation.yml`.
   not covered.
 - **The normal configuration is put back.** The script points the generated
   `phpunit.xml` at the mutation bootstrap only for the run, and restores the
-  file Moodle wrote when the run ends, fails or is interrupted. A run killed
-  with `kill -9` cannot restore it; the next run rebuilds it, and the
-  mutation bootstrap only loads Moodle's own when Infection is not running.
+  file Moodle wrote when the run ends, fails or is interrupted (a second
+  Ctrl-C does not cut the restore short). Each copy is written whole to a
+  temporary file and then moved into place. A run stops if the bootstrap could
+  not be swapped in, and says where Moodle's file is if it could not be put
+  back. No trap runs on `kill -9`: the next run rebuilds the file first, and
+  the mutation bootstrap only loads Moodle's own when Infection is not running.
 - **One thread.** Moodle has a single PHPUnit database and dataroot per site,
   and every test resets them, so parallel PHPUnit processes would corrupt each
-  other's state. `threads` is 1; do not raise it with `--threads`. A second
-  mutation run on the same site stops at once (a lock in `build/infection/`);
-  do not run `make test` while one is running either. Parallelism comes from
-  separate Moodle sites instead: CI splits the scope into shards that run as
-  separate jobs.
+  other's state. `threads` is 1; do not raise it with `--threads`. A mutation
+  run and `make test` take the same lock (`build/phpunit.lock`), so either
+  stops at once while the other holds the site. Every process a run starts
+  keeps the lock, so it stays held until the last of them is gone, even one
+  left behind when the script itself was killed. PHPUnit started by hand
+  (`vendor/bin/phpunit`) does not take it. Parallelism comes from separate
+  Moodle sites instead: CI splits the scope into shards that run as separate
+  jobs.
 - **Covering test methods only.** The script passes `--only-covering-test-cases`,
   so each mutant reruns only the test methods that cover it, not their whole
   test files.
@@ -216,14 +222,20 @@ which shards run:
   uncovered or skipped. This negative control keeps its reports in
   `build/infection-noop/`. Then the positive control: a real run of the same
   file must have a mutant killed by a failed assertion, not only by an error,
-  which shows the tests run the mutated code.
+  which shows the tests run the mutated code. Before any of it, the first job
+  runs `scripts/test-mutation-tooling.sh`, which checks the shard selection
+  below against a scratch repository and the kill classification against
+  outputs recorded in CI.
 - **Manual dispatch** without paths mutates the whole scope in five parallel
   shards (grading, tracking, package, manifest, migration). The shards are
   defined in the first job; a file that `infection.json5` mutates and none of
   them names (a class added later) runs in an `other` shard, so a new class
   cannot silently drop out of a full run. Move it to a named shard when that
   one grows. A manual run with a space-separated list of paths runs only
-  those; they must be plain relative paths that exist. There is no scheduled run: code
+  those. Each must be a path from the repository root, without `.` or `..`,
+  that holds source `infection.json5` mutates: a path outside the scope, an
+  excluded one or a test file fails the job instead of a run that mutates
+  nothing and passes. There is no scheduled run: code
   only reaches `main` through pull requests, which are already mutated, so a
   full run is worth its cost only to take a new baseline.
 - **Pull requests that only change tests** do not trigger the workflow. To see
@@ -234,8 +246,8 @@ which shards run:
   `make test-mutation` locally on the same paths.
 
 Escaped mutants show up as annotations. The job summary shows the metrics
-table, with killed mutants split into those a failed assertion caught and
-those only an error caught, and the HTML, JSON and text reports are uploaded
+table, with killed mutants split into those a failed assertion caught and the
+rest, and the HTML, JSON and text reports are uploaded
 as an `infection-report-<shard>` artifact. No score fails the job. Infection
 failing, a failed smoke check or a missing report do. When a path or diff
 filter selects code that no test executes, Infection writes no report and
@@ -245,7 +257,7 @@ exits successfully; the job reports that as a notice rather than a pass.
 
 | Metric | Meaning |
 | --- | --- |
-| Killed | A test failed with the mutant: the behaviour is checked. Infection also counts a test that errored (a `TypeError` from a mutated signature, for example); CI's summary reports the two apart, and only a failed assertion shows that a test checks the behaviour. |
+| Killed | A test failed with the mutant: the behaviour is checked. Infection also counts a test that errored (a `TypeError` from a mutated signature, for example); CI's summary reports the two apart, and only a failed assertion shows that a test checks the behaviour. Infection records no detection method, so the split reads PHPUnit's output (`scripts/infection-kills.jq`): a kill counts as an assertion kill only when PHPUnit reported a failure, and anything it does not recognise counts with the errors. It is a heuristic. |
 | Escaped | Every covering test passed: a missing or weak assertion, or an equivalent mutant. |
 | Not covered | No test executes the line. |
 | Timed out | The covering tests exceeded the 120-second timeout: an infinite loop, or just too many slow tests. Counted as escaped (`timeoutsAsEscaped`), so check whether a test really fails. |
