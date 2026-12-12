@@ -94,21 +94,8 @@ final class attempt_history_migrator {
         $history = self::history($courseid, $sourcecomponent, $source, $target, $targetmax);
         // The grade a recalculation publishes from attempts that aggregate to a scaled score.
         $published = static fn(float $scaled): float => round($targetmax * $scaled, self::DECIMALS);
-        // The target is hidden while it is migrated, but not to everyone. Whoever has
-        // answered in it by now keeps the attempts they made there: their SCORM attempts
-        // would take the same numbers. Read just before the insert.
-        $present = array_flip($DB->get_fieldset_select(
-            'exelearning_attempt',
-            'DISTINCT userid',
-            'exelearningid = ?',
-            [$target->id]
-        ));
-        $rows = [];
         $migrated = 0;
         foreach ($copied as $userid => $grade) {
-            if (isset($present[$userid])) {
-                continue;
-            }
             $userrows = $history[$userid] ?? [];
             $copiedgrade = (float) $grade->grade;
             // The grade is what the learner starts with, as their one attempt...
@@ -121,15 +108,44 @@ final class attempt_history_migrator {
                 (int) ($target->grademethod ?? attempts::GRADE_HIGHEST)
             );
             $exact = abs($published($onlygrade->scaledscore) - $copiedgrade);
-            if ($fromhistory !== null && abs($published($fromhistory) - $copiedgrade) <= $exact) {
-                array_push($rows, ...$userrows);
+            $keephistory = $fromhistory !== null && abs($published($fromhistory) - $copiedgrade) <= $exact;
+            if (self::insert_unless_present($target, (int) $userid, $keephistory ? $userrows : [$onlygrade]) && $keephistory) {
                 $migrated += count($userrows);
-                continue;
             }
-            $rows[] = $onlygrade;
         }
-        $DB->insert_records('exelearning_attempt', $rows);
         return $migrated;
+    }
+
+    /**
+     * Inserts a learner's attempts unless they have answered in the target by now.
+     *
+     * The target is hidden while it is migrated, but not to everyone: a user who sees
+     * hidden activities can answer in it. Whoever has answered keeps the attempts they
+     * made there, as their SCORM attempts would take the same numbers. The check and
+     * the insert run under the lock a commit takes (attempts::lock_user()), so a
+     * commit lands either before, and is kept, or after, numbered after the history.
+     *
+     * @param \stdClass $target The target instance.
+     * @param int $userid The learner.
+     * @param \stdClass[] $rows Their attempts.
+     * @return bool Whether they were inserted.
+     * @throws \moodle_exception locktimeout when a commit held the lock for the whole wait.
+     */
+    private static function insert_unless_present(\stdClass $target, int $userid, array $rows): bool {
+        global $DB;
+        $lock = attempts::lock_user((int) $target->id, $userid);
+        if (!$lock) {
+            throw new \moodle_exception('locktimeout');
+        }
+        try {
+            if ($DB->record_exists('exelearning_attempt', ['exelearningid' => $target->id, 'userid' => $userid])) {
+                return false;
+            }
+            $DB->insert_records('exelearning_attempt', $rows);
+            return true;
+        } finally {
+            $lock->release();
+        }
     }
 
     /**

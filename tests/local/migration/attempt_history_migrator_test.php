@@ -17,6 +17,7 @@
 namespace mod_exelearning\local\migration;
 
 use advanced_testcase;
+use mod_exelearning\fixtures\interrupting_lock_factory;
 use mod_exelearning\local\attempts;
 use mod_exelearning\local\migration\grade\attempt_history_migrator;
 use mod_exelearning\local\migration\grade\overall_grade_migrator;
@@ -467,6 +468,78 @@ final class attempt_history_migrator_test extends advanced_testcase {
         $own = $DB->get_records('exelearning_attempt', $of + ['userid' => $early->id]);
         $this->assertSame(['live'], array_column($own, 'sessiontoken'));
         $this->assertSame(1, $DB->count_records('exelearning_attempt', $of + ['userid' => $regular->id]));
+    }
+
+    /**
+     * The new activity is hidden while it is migrated, but a user who sees hidden
+     * activities can answer in it. A commit that lands as the migration reaches that
+     * learner is kept, as if it had come first, and the migration goes on: without the
+     * learner's tracking lock the history was inserted on top of it, and the duplicate
+     * attempt number failed the migration, which deleted the activity and the commit.
+     */
+    public function test_commit_landing_as_the_history_is_migrated_is_kept(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/exelearning/tests/fixtures/interrupting_lock_factory.php');
+        $early = $this->create_source();
+        $regular = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $this->track((int) $early->id, 1, '50', 'passed');
+        $this->track((int) $regular->id, 1, '70', 'passed');
+        $this->source_grades([$early->id => 50.0, $regular->id => 70.0]);
+        $landed = [];
+
+        [$target, $migrated] = $this->migrate([], function (\stdClass $target) use ($early, &$landed): void {
+            global $CFG;
+            $CFG->lock_factory = '\\mod_exelearning\\fixtures\\interrupting_lock_factory';
+            interrupting_lock_factory::$first = function (string $resource) use ($target, $early, &$landed): void {
+                global $DB;
+                $landed[] = $resource;
+                $DB->insert_record('exelearning_attempt', (object) [
+                    'exelearningid' => $target->id, 'userid' => $early->id, 'attempt' => 1, 'itemnumber' => 0,
+                    'rawscore' => 30, 'maxscore' => 100, 'scaledscore' => 0.3, 'status' => 'incomplete', 'gradable' => 1,
+                    'sessiontoken' => 'live', 'timecreated' => 5000, 'timemodified' => 5000,
+                ]);
+            };
+        });
+
+        $this->assertSame(['ingest_' . $target->id . '_' . $early->id], $landed);
+        $this->assertSame(1, $migrated);
+        $of = ['exelearningid' => $target->id];
+        $own = $DB->get_records('exelearning_attempt', $of + ['userid' => $early->id]);
+        $this->assertSame(['live'], array_column($own, 'sessiontoken'));
+        $this->assertSame(1, $DB->count_records('exelearning_attempt', $of + ['userid' => $regular->id]));
+    }
+
+    /**
+     * A migrated attempt has no session token: no visit continues it, even the one
+     * kept as the copied grade, which never finished. Deleting it follows the rules of
+     * any other attempt, with no session to revoke, and the learner's grade is
+     * recalculated from what is left.
+     */
+    public function test_migrated_attempt_is_not_continued_and_is_deleted_like_any_other(): void {
+        global $DB;
+        $student = $this->create_source();
+        $other = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $this->track((int) $student->id, 1, '60', 'completed');
+        $this->track((int) $other->id, 1, '40', 'failed', 1000);
+        $this->track((int) $other->id, 2, '80', 'passed', 2000);
+        $this->source_grades([$student->id => 100.0, $other->id => 80.0]);
+        [$target] = $this->migrate();
+
+        $this->assertSame('incomplete', $DB->get_field('exelearning_attempt', 'status', [
+            'exelearningid' => $target->id, 'userid' => $student->id,
+        ]));
+        $this->assertNull(\mod_exelearning\local\resume::open_attempt($target, (int) $student->id));
+        $this->assertNull(\mod_exelearning\local\resume::open_attempt($target, (int) $other->id));
+
+        attempts::delete_attempt($target, (int) $other->id, 2);
+
+        $this->assertSame(0, $DB->count_records_select(
+            'exelearning_resume',
+            'exelearningid = ? AND ' . $DB->sql_isnotempty('exelearning_resume', 'revokedtokens', true, true),
+            [$target->id]
+        ));
+        $this->assertEqualsWithDelta(40.0, $this->target_grade($target, (int) $other->id), 0.001);
+        $this->assertEqualsWithDelta(100.0, $this->target_grade($target, (int) $student->id), 0.001);
     }
 
     /**
