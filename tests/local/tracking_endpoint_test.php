@@ -110,4 +110,16 @@ final class tracking_endpoint_test extends advanced_testcase {
         $this->assertSame(sesskey(), $config['sesskey']);
         $this->assertSame(42, $config['cmid']);
     }
+
+    /**
+     * The status tells the viewer whether to send a commit again: never after the
+     * attempt cap, always after a lock timeout, which recorded nothing.
+     */
+    public function test_the_answer_status_says_whether_to_send_again(): void {
+        $this->assertSame(200, tracking_endpoint::http_status(['ok' => true, 'attempt' => 1]));
+        $this->assertSame(200, tracking_endpoint::http_status(['ok' => true, 'noop' => true]));
+        $this->assertSame(200, tracking_endpoint::http_status(['ok' => false, 'error' => 'attemptdeleted']));
+        $this->assertSame(409, tracking_endpoint::http_status(['ok' => false, 'error' => 'maxattemptsreached']));
+        $this->assertSame(503, tracking_endpoint::http_status(['ok' => false, 'error' => 'locktimeout']));
+    }
 }

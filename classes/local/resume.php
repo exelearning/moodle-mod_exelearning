@@ -506,24 +506,11 @@ final class resume {
         global $DB;
         $key = ['exelearningid' => $exelearningid, 'userid' => $userid];
         $fields['timemodified'] = time();
+        // The writers hold the learner's lock, so no other one creates the row meanwhile.
         $id = $DB->get_field('exelearning_resume', 'id', $key);
         if ($id === false) {
-            try {
-                $DB->insert_record('exelearning_resume', (object) ($key + $fields));
-                return;
-            } catch (\dml_write_exception $e) {
-                // The writers hold the learner's lock, so another one created the row
-                // only when a commit went on after its lock wait ran out. Write into it,
-                // except inside a transaction: PostgreSQL aborts it at the failed insert,
-                // so any further query would fail too.
-                if ($DB->is_transaction_started()) {
-                    throw $e;
-                }
-                $id = $DB->get_field('exelearning_resume', 'id', $key);
-                if ($id === false) {
-                    throw $e;
-                }
-            }
+            $DB->insert_record('exelearning_resume', (object) ($key + $fields));
+            return;
         }
         $DB->update_record('exelearning_resume', (object) (['id' => $id] + $fields));
     }
