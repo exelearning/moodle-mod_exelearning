@@ -61,8 +61,12 @@ final class completion_validator {
         global $DB;
 
         $selected = $data['completiongradeitemnumber'] ?? null;
+        // With grading switched off (gradeenabled posted as 0), saving removes every
+        // column (DEC-13-07), so no item can carry the completion grade. The browser
+        // does not post the disabled grademodel either, so check this first.
         if (
             $selected === null || $selected === ''
+            || empty($data['gradeenabled'] ?? 1)
             || !empty($data['completionpassgrade'])
             || !isset($errors['completionpassgrade'])
         ) {

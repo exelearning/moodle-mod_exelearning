@@ -17,6 +17,7 @@
 namespace mod_exelearning\local;
 
 use advanced_testcase;
+use mod_exelearning\grades\grade_sync;
 
 defined('MOODLE_INTERNAL') || die();
 
@@ -31,6 +32,7 @@ require_once($CFG->dirroot . '/mod/exelearning/lib.php');
  * @copyright  2026 ATE (Área de Tecnología Educativa)
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_exelearning\local\package_manager
+ * @covers     \mod_exelearning\grades\grade_sync
  */
 final class package_runtime_test extends advanced_testcase {
     /**
@@ -252,6 +254,158 @@ final class package_runtime_test extends advanced_testcase {
         $this->assertSame($revision, (int) $entry->get_itemid());
         $this->assertSame('index.html', $entry->get_filename());
         $this->assertSame(max($revision, 1), (int) $DB->get_field('exelearning', 'gradesyncrev', ['id' => $instance->id]));
+    }
+
+    /**
+     * A programmatic upload, such as the Playground's, keeps revision 0. The view still
+     * scans it once, whether its content is missing or already extracted.
+     */
+    public function test_self_heal_scans_a_revision_zero_upload(): void {
+        global $DB;
+        [$instance, $contextid] = $this->create_activity(false);
+        $DB->update_record('exelearning', (object) ['id' => $instance->id, 'revision' => 0, 'gradesyncrev' => 0]);
+        $instance->revision = 0;
+        $instance->gradesyncrev = 0;
+        get_file_storage()->delete_area_files($contextid, 'mod_exelearning', 'content');
+
+        $this->assertSame(0, (int) package_manager::self_heal($contextid, $instance)->get_itemid());
+        $this->assertSame(1, $this->marked($instance));
+
+        $DB->set_field('exelearning', 'gradesyncrev', 0, ['id' => $instance->id]);
+        $instance->gradesyncrev = 0;
+        $this->assertSame(0, (int) package_manager::self_heal($contextid, $instance)->get_itemid());
+        $this->assertSame(1, $this->marked($instance));
+    }
+
+    /**
+     * Makes the next sync of an activity fail, and returns what repairs it.
+     *
+     * A duplicate grade item makes core refuse to delete the columns of an activity
+     * whose grading is switched off: grade_update() returns GRADE_UPDATE_MULTIPLE.
+     *
+     * @param \stdClass $instance Activity row; its revision is left unmarked.
+     * @return callable Removes the duplicate.
+     */
+    private function break_gradebook(\stdClass $instance): callable {
+        global $DB;
+        $items = $DB->get_records('grade_items', ['itemmodule' => 'exelearning', 'iteminstance' => $instance->id]);
+        $this->assertNotEmpty($items);
+        $duplicate = reset($items);
+        unset($duplicate->id);
+        $id = $DB->insert_record('grade_items', $duplicate);
+        $DB->set_field('exelearning', 'gradeenabled', 0, ['id' => $instance->id]);
+        $DB->set_field('exelearning', 'gradesyncrev', 0, ['id' => $instance->id]);
+        $instance->gradesyncrev = 0;
+        return fn() => $DB->delete_records('grade_items', ['id' => $id]);
+    }
+
+    /**
+     * The revision mark of an activity.
+     *
+     * @param \stdClass $instance Activity row.
+     * @return int Its gradesyncrev.
+     */
+    private function marked(\stdClass $instance): int {
+        global $DB;
+        return (int) $DB->get_field('exelearning', 'gradesyncrev', ['id' => $instance->id]);
+    }
+
+    /**
+     * A sync that fails on view leaves the revision unmarked for the next view, and the
+     * learner still gets the content.
+     */
+    public function test_self_heal_shows_content_when_the_sync_fails(): void {
+        $this->preventResetByRollback();
+        [$instance, $contextid] = $this->create_activity(false);
+        $this->break_gradebook($instance);
+
+        $entry = package_manager::self_heal($contextid, $instance);
+
+        $this->assertInstanceOf(\stored_file::class, $entry);
+        $this->assertSame(0, $this->marked($instance));
+        $this->assertDebuggingCalledCount(2);
+    }
+
+    /**
+     * After a failed sync, viewers do not take the package lock and repeat it on every
+     * view: the next one tries again once the delay has passed, and a repaired
+     * gradebook then gets its revision marked.
+     */
+    public function test_view_retries_a_failed_sync_only_after_a_delay(): void {
+        $this->preventResetByRollback();
+        [$instance, $contextid] = $this->create_activity(false);
+        $repair = $this->break_gradebook($instance);
+        package_manager::self_heal($contextid, $instance);
+        $this->assertDebuggingCalledCount(2);
+        $repair();
+
+        $this->assertInstanceOf(\stored_file::class, package_manager::self_heal($contextid, $instance));
+        $this->assertSame(0, $this->marked($instance));
+
+        $failures = \cache::make('mod_exelearning', 'gradesyncretry');
+        $failures->set($instance->id . '_' . $instance->revision, time() - grade_sync::RETRY_DELAY);
+        package_manager::self_heal($contextid, $instance);
+        $this->assertSame(max((int) $instance->revision, 1), $this->marked($instance));
+    }
+
+    /**
+     * A save does not wait for the delay: the teacher who saves again retries at once.
+     * A teacher is told that the package is saved but the columns are not; a student
+     * whose view fails the sync is not.
+     */
+    public function test_failed_sync_of_a_live_package_warns_only_teachers(): void {
+        $this->preventResetByRollback();
+        [$instance, $contextid] = $this->create_activity(false);
+        $repair = $this->break_gradebook($instance);
+
+        $this->assertNull(grade_sync::sync_live($instance, $contextid));
+        $this->assertDebuggingCalledCount(2);
+        $notices = \core\notification::fetch();
+        $this->assertCount(1, $notices);
+        $this->assertSame(get_string('gradesyncfailed', 'mod_exelearning'), $notices[0]->get_message());
+
+        $student = $this->getDataGenerator()->create_and_enrol(get_course($instance->course), 'student');
+        $this->setUser($student);
+        $this->assertNull(grade_sync::sync_live($instance, $contextid));
+        $this->assertDebuggingCalledCount(2);
+        $this->assertSame([], \core\notification::fetch());
+
+        $repair();
+        $this->setAdminUser();
+        $this->assertNotNull(grade_sync::sync_live($instance, $contextid));
+        $this->assertSame(max((int) $instance->revision, 1), $this->marked($instance));
+        $this->assertSame([], \core\notification::fetch());
+    }
+
+    /**
+     * Moodle rolls back every level of a transaction when one level does. Inside a
+     * caller's transaction the failure is not swallowed, so the caller cannot go on
+     * as if only the sync had failed.
+     */
+    public function test_failed_sync_inside_a_transaction_is_not_swallowed(): void {
+        global $DB;
+        $this->preventResetByRollback();
+        [$instance, $contextid] = $this->create_activity(false);
+        $this->break_gradebook($instance);
+
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            grade_sync::sync_live($instance, $contextid);
+            $this->fail('The failure must reach the caller');
+        } catch (\moodle_exception $error) {
+            $this->assertSame('grade_update() returned ' . GRADE_UPDATE_MULTIPLE, $error->debuginfo);
+        }
+        $this->assertDebuggingCalled();
+        $this->assertSame([], \core\notification::fetch());
+        try {
+            $transaction->allow_commit();
+            $this->fail('A transaction one of whose levels rolled back cannot commit');
+        } catch (\dml_transaction_exception $error) {
+            $this->assertStringContainsString('lower level rollback', $error->debuginfo);
+        } finally {
+            $DB->force_transaction_rollback();
+        }
+        $this->assertSame(0, $this->marked($instance));
     }
 
     /**

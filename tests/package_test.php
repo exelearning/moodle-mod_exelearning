@@ -493,10 +493,11 @@ final class package_test extends advanced_testcase {
 
     /**
      * A document that declares its own internal entities (the billion-laughs
-     * vector) is rejected by the strict parser and reported, then degrades to the
-     * byte-level fallback — which cannot expand entities — so detection stays safe.
+     * vector) is rejected and reported. Its raw text is not scanned instead: that
+     * would trust a document the parser refused, so detection fails (null) and a
+     * sync keeps the existing columns.
      */
-    public function test_internal_entities_are_rejected_and_degrade_safely(): void {
+    public function test_internal_entities_are_rejected_without_fallback(): void {
         $this->resetAfterTest();
 
         $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
@@ -510,11 +511,91 @@ final class package_test extends advanced_testcase {
             . '<jsonProperties>{"isScorm":1}</jsonProperties>' . "\n"
             . '</odeNavStructure>' . "\n</ode>\n";
 
-        $detected = $this->detect_raw($xml);
+        $complete = null;
+        $detected = (new package($this->make_package_file($xml)))->detect_gradable_idevices($complete);
 
         $this->assertDebuggingCalled();
-        // The legacy byte-level scan still recovers the iDevice (no entity expansion).
-        $this->assertArrayHasKey('idevice-tf-1', $detected);
+        $this->assertNull($detected);
+        $this->assertFalse($complete);
+
+        // Nor when the same document is not well-formed, which keeps it from the parser.
+        $broken = str_replace('</ode>', '', $xml);
+        $detected = (new package($this->make_package_file($broken)))->detect_gradable_idevices($complete);
+        $this->assertDebuggingCalled();
+        $this->assertNull($detected);
+        $this->assertFalse($complete);
+    }
+
+    /**
+     * An empty list authorises removal only after a complete scan.
+     */
+    public function test_scan_distinguishes_empty_results(): void {
+        $this->resetAfterTest();
+        $page = '<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>';
+        $broken = '<ode><odeNavStructure><odePageId>p1</odePageId>';
+        $cases = [
+            $page => package::SCAN_COMPLETE,
+            $broken => package::SCAN_PARTIAL,
+            '<ode/>' => package::SCAN_FAILED,
+            // A page has an id.
+            '<ode><odeNavStructure><odePageId/></odeNavStructure></ode>' => package::SCAN_FAILED,
+            '<ode><odeNavStructure><odePageId> </odePageId></odeNavStructure></ode>' => package::SCAN_FAILED,
+            // A page id outside the navigation structure is not a page.
+            '<ode><odePageId>p1</odePageId></ode>' => package::SCAN_FAILED,
+            '<ode><odeProperties><odePageId>p1</odePageId></odeProperties></ode>' => package::SCAN_FAILED,
+            // A byte order mark and the encodings XML allows read like UTF-8.
+            "\xEF\xBB\xBF" . $page => package::SCAN_COMPLETE,
+            "\xEF\xBB\xBF" . $broken => package::SCAN_PARTIAL,
+            "\xFF\xFE" . mb_convert_encoding($page, 'UTF-16LE', 'UTF-8') => package::SCAN_COMPLETE,
+            '<?xml version="1.0" encoding="ISO-8859-1"?>' . $page => package::SCAN_COMPLETE,
+            // The external content.dtd of real exports is never loaded.
+            '<!DOCTYPE ode SYSTEM "content.dtd">' . $page => package::SCAN_COMPLETE,
+            '<!DOCTYPE ode SYSTEM "content.dtd">' . $broken => package::SCAN_PARTIAL,
+            // An internal subset without entities declares nothing the scan reads.
+            '<!DOCTYPE ode [ <!ELEMENT ode ANY> ]>' . $page => package::SCAN_COMPLETE,
+            // Text that only looks like a declaration does not keep a broken export from recovery.
+            '<ode><!-- <!ENTITY x "y"> --><odeNavStructure><odePageId>p1</odePageId>' => package::SCAN_PARTIAL,
+            // The token scan reads only what starts as an ODE manifest, in an ASCII-compatible
+            // encoding and without an internal subset whose declarations the parser would refuse.
+            '<html><odeNavStructure><odePageId>p1</odePageId>' => package::SCAN_FAILED,
+            '<!DOCTYPE ode [ <!ELEMENT ode ANY> ]>' . $broken => package::SCAN_FAILED,
+            "\xFF\xFE" . mb_convert_encoding($broken, 'UTF-16LE', 'UTF-8') => package::SCAN_FAILED,
+        ];
+        foreach ($cases as $xml => $status) {
+            $scan = (new package($this->make_package_file((string) $xml)))->scan_gradable_idevices();
+            $this->assertSame($status, $scan['status'], bin2hex(substr((string) $xml, 0, 40)));
+            $this->assertSame([], $scan['items']);
+            if ($status !== package::SCAN_COMPLETE) {
+                $this->assertDebuggingCalled();
+            }
+        }
+    }
+
+    /**
+     * Only a well-formed ODE manifest with pages gives a complete list. A document
+     * that is not well-formed gives the token scan's partial list; one without an
+     * `ode` root or without pages gives nothing.
+     */
+    public function test_detection_reports_whether_its_list_is_complete(): void {
+        $this->resetAfterTest();
+        $idevice = '<odeIdeviceId>idevice-tf-1</odeIdeviceId>'
+            . '<odeIdeviceTypeName>trueorfalse</odeIdeviceTypeName>'
+            . '<jsonProperties>{"isScorm":1}</jsonProperties>';
+        $page = '<odeNavStructure><odePageId>p1</odePageId><pageName>Intro</pageName>' . $idevice . '</odeNavStructure>';
+        $detect = function (string $xml): array {
+            $complete = null;
+            $items = (new package($this->make_package_file($xml)))->detect_gradable_idevices($complete);
+            return [$items === null ? null : array_column($items, 'objectid'), $complete];
+        };
+
+        $this->assertSame([['idevice-tf-1'], true], $detect('<ode>' . $page . '</ode>'));
+        $this->assertSame([[], true], $detect('<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>'));
+        $this->assertSame([['idevice-tf-1'], false], $detect('<ode>' . $page));
+        $this->assertDebuggingCalled();
+        $this->assertSame([null, false], $detect('<ode>' . $idevice . '</ode>'));
+        $this->assertDebuggingCalled();
+        $this->assertSame([null, false], $detect('<html>' . $page . '</html>'));
+        $this->assertDebuggingCalled();
     }
 
     /**
@@ -742,10 +823,10 @@ final class package_test extends advanced_testcase {
     }
 
     /**
-     * A package whose archive has no content.xml yields no gradable iDevices
-     * (and does not error).
+     * A package whose archive has no content.xml yields null, not an empty list:
+     * nothing is known about its iDevices (and it does not error).
      */
-    public function test_missing_content_xml_returns_empty(): void {
+    public function test_missing_content_xml_returns_null(): void {
         $this->resetAfterTest();
 
         $tmp = make_request_directory();
@@ -761,7 +842,7 @@ final class package_test extends advanced_testcase {
             'itemid' => 0, 'filepath' => '/', 'filename' => 'nocontent.elpx',
         ], $zippath);
 
-        $this->assertSame([], (new package($file))->detect_gradable_idevices());
+        $this->assertNull((new package($file))->detect_gradable_idevices());
     }
 
     /**
@@ -801,9 +882,10 @@ final class package_test extends advanced_testcase {
     }
 
     /**
-     * A corrupt (non-zip) package yields no gradable iDevices and does not throw.
+     * A corrupt (non-zip) package yields null (unreadable, not "no gradable
+     * iDevices") and does not throw.
      */
-    public function test_corrupt_package_returns_empty(): void {
+    public function test_corrupt_package_returns_null(): void {
         $this->resetAfterTest();
 
         $context = \context_system::instance();
@@ -816,7 +898,7 @@ final class package_test extends advanced_testcase {
         $result = (new package($file))->detect_gradable_idevices();
         // Moodle's zip packer reports "Not a zip archive." for the bad file.
         $this->assertDebuggingCalled();
-        $this->assertSame([], $result);
+        $this->assertNull($result);
     }
 
     /**
