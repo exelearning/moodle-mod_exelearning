@@ -270,6 +270,10 @@ final class migration_service_test extends advanced_testcase {
     public function test_target_is_shown_only_once_its_source_is_claimed(): void {
         global $DB;
         $this->resetAfterTest();
+        // The first publish() rolls back its transaction, the outermost one in a
+        // real migration. On PostgreSQL each test runs inside a transaction of its
+        // own, which that rollback would leave marked for rollback.
+        $this->preventResetByRollback();
         $this->setAdminUser();
         $course = $this->getDataGenerator()->create_course();
         $sourcecm = $this->standin_cm($course->id);
