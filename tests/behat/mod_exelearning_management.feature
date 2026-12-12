@@ -49,3 +49,11 @@ Feature: Manage a mod_exelearning activity in a course
     And I press "Save and return to course"
     When I am on the "Evaluable unit" "exelearning activity editing" page
     Then the field "id_maxattempt" matches value "3"
+
+  # Legacy projects (exelearning issue 2729, server-rendered, no @javascript): the file
+  # picker turns an .elp down by its extension, so the form says how to convert one
+  # where the teacher chooses the file.
+  Scenario: The activity form says what to do with a project from an older eXeLearning
+    When I am on the "Evaluable unit" "exelearning activity editing" page logged in as teacher1
+    Then I should see "Projects saved by older versions of eXeLearning (.elp) are not accepted"
+    And I should see "save it as an .elpx file and upload that file"

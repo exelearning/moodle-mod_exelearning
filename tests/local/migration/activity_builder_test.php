@@ -85,6 +85,45 @@ final class activity_builder_test extends advanced_testcase {
     }
 
     /**
+     * The activity is created hidden, whatever the source is. Learners cannot open it,
+     * and answer in it, while its content, grades and attempts are still on their way.
+     * It is shown as the source is once the migration is done.
+     */
+    public function test_target_is_created_hidden_and_then_shown_as_its_source(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        // Available to learners but not listed on the course page.
+        $source = $this->make_source_row([
+            'course' => (int) $course->id, 'cmvisible' => 1, 'cmvisibleoncoursepage' => 0,
+        ]);
+
+        $target = activity_builder::create_from_source($source, EXELEARNING_GRADEMODEL_OVERALL);
+        $this->assertSame(0, (int) $DB->get_field('course_modules', 'visible', ['id' => $target->cm->id]));
+
+        activity_builder::show_as_source($target, $source);
+        $cm = $DB->get_record('course_modules', ['id' => $target->cm->id], 'visible, visibleoncoursepage', MUST_EXIST);
+        $this->assertSame([1, 0], [(int) $cm->visible, (int) $cm->visibleoncoursepage]);
+    }
+
+    /**
+     * The activity of a hidden source stays hidden.
+     */
+    public function test_target_of_a_hidden_source_stays_hidden(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $source = $this->make_source_row(['course' => (int) $course->id, 'cmvisible' => 0]);
+
+        $target = activity_builder::create_from_source($source, EXELEARNING_GRADEMODEL_OVERALL);
+        activity_builder::show_as_source($target, $source);
+
+        $this->assertSame(0, (int) $DB->get_field('course_modules', 'visible', ['id' => $target->cm->id]));
+    }
+
+    /**
      * A source name already at the column limit is shortened, never the suffix, so the
      * target stays a valid activity name and still reads as the migrated copy.
      */

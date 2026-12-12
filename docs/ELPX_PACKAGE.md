@@ -25,7 +25,7 @@ ODE 2.0 v4 with `content.xml`, accepted as `.elpx` or `.zip` (DEC-16-01).
 
 | Step | Where | Behaviour |
 |------|-------|-----------|
-| Submit-time validation | `mod_form.php:345-357` | The uploaded draft must contain `content.xml`; otherwise the form rejects it with `err_nocontentxml` instead of creating a broken activity (DEC-16-01). |
+| Submit-time validation | `mod_form.php:345-357` | The uploaded draft must contain `content.xml`; otherwise the form rejects it with `err_nocontentxml` instead of creating a broken activity (DEC-16-01). A project of an older eXeLearning (it carries `contentv3.xml`) is rejected with `err_legacyelp`, which says how to convert it (DEC-194-02). |
 | `content.xml` presence check | `\mod_exelearning\local\package_manager::validate_content_xml()` (delegador `exelearning_package_has_content_xml()` en `lib.php`) | Lists the zip entries and returns `true` only when a root `content.xml` exists. |
 | Save + extract | `\mod_exelearning\local\package_manager::save_and_extract()` (delegador `exelearning_save_and_extract_package()`) | Stores the zip in the `package` filearea and extracts to `content/{revision}/`. |
 | Idempotent re-extract | `\mod_exelearning\local\package_manager::extract_stored()` (delegador `exelearning_extract_stored_package()`) | Clears prior content and re-extracts via Moodle's file packer; also injects the SCORM loader and patches save guards (serve-time transform, DEC-34-02 — see `docs/TRACKING.md`). |
@@ -117,7 +117,7 @@ The regex fallback applies the **same** rule via `idevice_reports_score()`
 | Outcome | Condition | Evidence |
 |---------|-----------|----------|
 | **Accepted** | ZIP with a root `content.xml` (`.elpx` or `.zip`) | `package_manager::validate_content_xml()`; `mod_form.php:345-357` |
-| **Rejected at upload** | No `content.xml` | `mod_form.php:354-356` → `err_nocontentxml` |
+| **Rejected at upload** | No `content.xml` | `mod_form.php:354-356` → `err_nocontentxml`, or `err_legacyelp` when the archive carries `contentv3.xml` (a legacy `.elp` project) |
 | **Degraded (regex fallback)** | `content.xml` present but malformed XML | `package.php:160-172` (logs first libxml error) → `package.php:478-533` |
 | **Rejected by parser** | Document declares internal XML entities | `package.php:178-184` (returns `null`, billion-laughs defence) |
 

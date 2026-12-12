@@ -196,6 +196,8 @@ final class migration_service_test extends advanced_testcase {
 
         $this->assertSame(migration_result::STATUS_MIGRATED, $first->status);
         $this->assertNotEmpty($first->targetcmid);
+        // Hidden while it was migrated, it ends up shown as its source is.
+        $this->assertSame(1, (int) $DB->get_field('course_modules', 'visible', ['id' => $first->targetcmid]));
         $row = $DB->get_record('exelearning_migration', [
             'sourcecomponent' => 'mod_exeweb', 'sourcecmid' => $standincm->id,
         ], '*', MUST_EXIST);
@@ -257,6 +259,53 @@ final class migration_service_test extends advanced_testcase {
         $retry = migration_service::migrate_one($src, $source);
         $this->assertDebuggingCalled();
         $this->assertSame(migration_result::STATUS_ERROR, $retry->status);
+    }
+
+    /**
+     * Publishing claims the source before learners can see the target. When another
+     * run claimed it first (two administrators, or the task and the page), this one
+     * fails with its target still hidden, so nobody answers in the activity its
+     * compensation then deletes, and the other run's mapping is left as it was.
+     */
+    public function test_target_is_shown_only_once_its_source_is_claimed(): void {
+        global $DB;
+        $this->resetAfterTest();
+        // The first publish() rolls back its transaction, the outermost one in a
+        // real migration. On PostgreSQL each test runs inside a transaction of its
+        // own, which that rollback would leave marked for rollback.
+        $this->preventResetByRollback();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $sourcecm = $this->standin_cm($course->id);
+        $targetcm = $this->standin_cm($course->id);
+        set_coursemodule_visible($targetcm->id, 0);
+        $DB->set_field('exelearning', 'migrating', 1, ['id' => $targetcm->instance]);
+        $migrating = fn() => (int) $DB->get_field('exelearning', 'migrating', ['id' => $targetcm->instance]);
+        $claim = ['sourcecomponent' => 'mod_exeweb', 'sourcecmid' => $sourcecm->id];
+        $DB->insert_record('exelearning_migration', (object) ($claim + [
+            'targetcmid' => 999, 'userid' => 2, 'timecreated' => 1, 'timemodified' => 1,
+        ]));
+        $source = $this->make_source_row(['cmid' => $sourcecm->id, 'course' => (int) $course->id, 'cmvisible' => 1]);
+
+        try {
+            migration_service::publish($this->make_stub([]), $source, (object) ['cm' => $targetcm]);
+            $this->fail('The source was claimed by another run');
+        } catch (\dml_exception $e) {
+            $this->assertSame(0, (int) $DB->get_field('course_modules', 'visible', ['id' => $targetcm->id]));
+            $this->assertSame(1, $migrating());
+            $this->assertSame([999], array_map('intval', $DB->get_fieldset_select(
+                'exelearning_migration',
+                'targetcmid',
+                'sourcecomponent = :sourcecomponent AND sourcecmid = :sourcecmid',
+                $claim
+            )));
+        }
+
+        $DB->delete_records('exelearning_migration', $claim);
+        migration_service::publish($this->make_stub([]), $source, (object) ['cm' => $targetcm]);
+        $this->assertSame(1, (int) $DB->get_field('course_modules', 'visible', ['id' => $targetcm->id]));
+        $this->assertSame(0, $migrating());
+        $this->assertEquals($targetcm->id, $DB->get_field('exelearning_migration', 'targetcmid', $claim));
     }
 
     /**
@@ -466,5 +515,87 @@ final class migration_service_test extends advanced_testcase {
         // The source activity is kept, with its name unchanged.
         $this->assertTrue($DB->record_exists('course_modules', ['id' => $fake->cmid]));
         $this->assertSame('Unit review', $DB->get_field($module, 'name', ['id' => $fake->instanceid]));
+    }
+
+    /**
+     * Migrating a mod_exescorm activity brings each learner's attempts along with the
+     * final grade, and the new activity is graded with the source's attempts setting.
+     */
+    public function test_migrate_one_brings_the_attempt_history_of_a_scorm_source(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        // The source: "Highest grade" per attempt (1), "First attempt" as the final grade (2).
+        $fake = $this->make_fake_sibling_activity('exescorm', [
+            'exescormtype' => 'embedded', 'reference' => 'project.elpx', 'grademethod' => 1, 'whatgrade' => 2,
+        ]);
+        $contextid = (int) \context_module::instance($fake->cmid)->id;
+        $this->store_sibling_package($contextid, 'mod_exescorm', $this->fixture(), 'project.elpx', 0);
+        $student = $this->getDataGenerator()->create_and_enrol(get_course($fake->courseid), 'student');
+
+        // Its final grade, written straight to the gradebook tables and marked as
+        // overridden so no regrade touches it: grade_update() and a regrade would both
+        // ask the source module for callbacks, and it is not installed here.
+        $itemid = $DB->insert_record('grade_items', (object) [
+            'courseid' => $fake->courseid, 'categoryid' => \grade_category::fetch_course_category($fake->courseid)->id,
+            'itemname' => 'Source', 'itemtype' => 'mod', 'itemmodule' => 'exescorm', 'iteminstance' => $fake->instanceid,
+            'itemnumber' => 0, 'gradetype' => GRADE_TYPE_VALUE, 'grademax' => 100, 'grademin' => 0, 'needsupdate' => 0,
+            'timecreated' => time(), 'timemodified' => time(),
+        ]);
+        $DB->insert_record('grade_grades', (object) [
+            'itemid' => $itemid, 'userid' => $student->id, 'rawgrade' => 40, 'finalgrade' => 40, 'overridden' => time(),
+            'rawgrademax' => 100, 'rawgrademin' => 0, 'timecreated' => time(), 'timemodified' => time(),
+        ]);
+
+        // Its two attempts, as mod_exescorm stores them.
+        $dbman = $DB->get_manager();
+        $table = new \xmldb_table('exescorm_scoes_track');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        foreach (['userid', 'exescormid', 'scoid', 'attempt', 'timemodified'] as $column) {
+            $table->add_field($column, XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        }
+        $table->add_field('element', XMLDB_TYPE_CHAR, '255', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('value', XMLDB_TYPE_TEXT, null, null, XMLDB_NOTNULL, null, null);
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        // A development site may have mod_exescorm installed: its own table is used then.
+        $standin = !$dbman->table_exists($table);
+        if ($standin) {
+            $dbman->create_temp_table($table);
+        }
+        try {
+            foreach ([1 => ['40', 'failed'], 2 => ['90', 'passed']] as $attempt => [$score, $status]) {
+                foreach (['cmi.core.score.raw' => $score, 'cmi.core.lesson_status' => $status] as $element => $value) {
+                    $DB->insert_record('exescorm_scoes_track', (object) [
+                        'userid' => $student->id, 'exescormid' => $fake->instanceid, 'scoid' => 1, 'attempt' => $attempt,
+                        'element' => $element, 'value' => $value, 'timemodified' => 1000 * $attempt,
+                    ]);
+                }
+            }
+            $handler = new exescorm_source();
+            [$source] = $handler->list_sources();
+            $result = migration_service::migrate_one($handler, $source);
+        } finally {
+            if ($standin) {
+                $dbman->drop_table($table);
+            }
+        }
+
+        $this->assertSame(migration_result::STATUS_MIGRATED, $result->status, (string) $result->message);
+        $target = get_coursemodule_from_id('exelearning', $result->targetcmid, 0, false, MUST_EXIST);
+        $instance = $DB->get_record('exelearning', ['id' => $target->instance], '*', MUST_EXIST);
+        $this->assertSame(\mod_exelearning\local\attempts::GRADE_FIRST, (int) $instance->grademethod);
+        $this->assertEquals(
+            [1 => 40.0, 2 => 90.0],
+            array_map('floatval', $DB->get_records_menu(
+                'exelearning_attempt',
+                ['exelearningid' => $instance->id, 'userid' => $student->id, 'itemnumber' => 0],
+                'attempt',
+                'attempt, rawscore'
+            ))
+        );
+        // Recalculating from that history gives the grade the source had published.
+        exelearning_update_grades($instance, 0);
+        $grade = grade_get_grades($instance->course, 'mod', 'exelearning', $instance->id, [$student->id]);
+        $this->assertEqualsWithDelta(40.0, (float) $grade->items[0]->grades[$student->id]->grade, 0.001);
     }
 }

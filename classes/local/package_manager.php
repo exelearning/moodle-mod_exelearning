@@ -317,17 +317,27 @@ final class package_manager {
      * @return bool True when the archive contains content.xml at its root.
      */
     public static function validate_content_xml(\stored_file $file): bool {
-        $packer = get_file_packer('application/zip');
-        $entries = $file->list_files($packer);
-        if (!is_array($entries)) {
-            return false;
+        return self::upload_error($file) === null;
+    }
+
+    /**
+     * Says why an uploaded archive cannot be used, as the name of the error string.
+     *
+     * A project saved by eXeLearning 2.x (`.elp`) is a ZIP too, with `contentv3.xml`
+     * where a v4 package has `content.xml`. It gets its own reason so the form can say
+     * how to convert it instead of only calling the file invalid (exelearning issue
+     * 2729). Converting it is the editor's job, not this plugin's (DEC-194-02).
+     *
+     * @param \stored_file $file The uploaded package (.elpx or .zip).
+     * @return string|null `err_legacyelp`, `err_nocontentxml`, or null for a v4 package.
+     */
+    public static function upload_error(\stored_file $file): ?string {
+        $entries = $file->list_files(get_file_packer('application/zip'));
+        $names = is_array($entries) ? array_column($entries, 'pathname') : [];
+        if (in_array('content.xml', $names, true)) {
+            return null;
         }
-        foreach ($entries as $entry) {
-            if ($entry->pathname === 'content.xml') {
-                return true;
-            }
-        }
-        return false;
+        return in_array('contentv3.xml', $names, true) ? 'err_legacyelp' : 'err_nocontentxml';
     }
 
     /**

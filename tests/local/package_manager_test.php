@@ -79,6 +79,37 @@ final class package_manager_test extends advanced_testcase {
     }
 
     /**
+     * upload_error() names the reason an upload cannot be used. A project saved by an
+     * older eXeLearning (it carries contentv3.xml instead of content.xml) gets its own
+     * reason, so the form can say how to convert it (exelearning issue 2729).
+     */
+    public function test_upload_error_tells_a_legacy_project_from_any_other_file(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $course = $this->getDataGenerator()->create_course();
+        $cm = $this->getDataGenerator()->create_module('page', ['course' => $course->id]);
+        $contextid = (int) \context_module::instance($cm->cmid)->id;
+
+        $valid = $this->store_zip($contextid, ['content.xml' => '<ode/>'], 0, 'valid.elpx');
+        $this->assertNull(package_manager::upload_error($valid));
+
+        $legacy = $this->store_zip($contextid, ['contentv3.xml' => '<instance/>', 'content.data' => ''], 1, 'old.zip');
+        $this->assertSame('err_legacyelp', package_manager::upload_error($legacy));
+
+        $other = $this->store_zip($contextid, ['index.html' => '<html></html>'], 2, 'other.zip');
+        $this->assertSame('err_nocontentxml', package_manager::upload_error($other));
+
+        $notzip = get_file_storage()->create_file_from_string([
+            'contextid' => $contextid, 'component' => 'mod_exelearning', 'filearea' => 'package',
+            'itemid' => 3, 'filepath' => '/', 'filename' => 'notes.zip',
+        ], 'not an archive');
+        $this->assertSame('err_nocontentxml', package_manager::upload_error($notzip));
+        // Core's zip reader leaves a developer notice about a file that is no archive.
+        $this->resetDebugging();
+    }
+
+    /**
      * get_stored_package() finds the stored archive regardless of its itemid and
      * returns the most recent one (highest itemid) when several exist — the form
      * stores at 0, the editor at the revision, the Playground at 1.

@@ -1,0 +1,449 @@
+{
+  "source": "Recorded on 2026-12-06 with mod_exescorm (main at 2078424, plus a viewer-only change that does not touch tracking) on Moodle 5.0.7. Three learners used the SCORM 1.2 export research/fixtures/scorm/actividad-evaluable_scorm.zip in the plugin's own player, in a browser: seven attempts, the last one of learner3 only opened. \"tracks\" is what mod_exescorm stored in exescorm_scoes_track for that activity. The same tracks were replayed through exescorm_insert_track() into four more activities with other grading settings; \"configurations\" holds the final grades mod_exescorm itself published for each of them.",
+  "tracks": [
+    {
+      "user": "learner1",
+      "attempt": 1,
+      "element": "x.start.time",
+      "value": "1796516698",
+      "timemodified": 1796516698
+    },
+    {
+      "user": "learner1",
+      "attempt": 1,
+      "element": "cmi.core.total_time",
+      "value": "00:00:08.10",
+      "timemodified": 1796516748
+    },
+    {
+      "user": "learner1",
+      "attempt": 1,
+      "element": "cmi.core.score.raw",
+      "value": "0",
+      "timemodified": 1796516748
+    },
+    {
+      "user": "learner1",
+      "attempt": 1,
+      "element": "cmi.core.score.max",
+      "value": "100",
+      "timemodified": 1796516748
+    },
+    {
+      "user": "learner1",
+      "attempt": 1,
+      "element": "cmi.core.score.min",
+      "value": "0",
+      "timemodified": 1796516748
+    },
+    {
+      "user": "learner1",
+      "attempt": 1,
+      "element": "cmi.core.lesson_status",
+      "value": "failed",
+      "timemodified": 1796516748
+    },
+    {
+      "user": "learner1",
+      "attempt": 1,
+      "element": "cmi.core.exit",
+      "value": "suspend",
+      "timemodified": 1796516748
+    },
+    {
+      "user": "learner1",
+      "attempt": 1,
+      "element": "cmi.suspend_data",
+      "value": "1. \"Verdadero o falso\"; Puntuación: 0%; Peso: 100%.\t2. \"Adivina\"; Puntuación: 0%; Peso: 100%",
+      "timemodified": 1796516748
+    },
+    {
+      "user": "learner1",
+      "attempt": 2,
+      "element": "x.start.time",
+      "value": "1796516758",
+      "timemodified": 1796516758
+    },
+    {
+      "user": "learner1",
+      "attempt": 2,
+      "element": "cmi.core.score.raw",
+      "value": "50",
+      "timemodified": 1796516766
+    },
+    {
+      "user": "learner1",
+      "attempt": 2,
+      "element": "cmi.core.score.max",
+      "value": "100",
+      "timemodified": 1796516766
+    },
+    {
+      "user": "learner1",
+      "attempt": 2,
+      "element": "cmi.core.score.min",
+      "value": "0",
+      "timemodified": 1796516766
+    },
+    {
+      "user": "learner1",
+      "attempt": 2,
+      "element": "cmi.core.lesson_status",
+      "value": "passed",
+      "timemodified": 1796516766
+    },
+    {
+      "user": "learner1",
+      "attempt": 2,
+      "element": "cmi.core.exit",
+      "value": "logout",
+      "timemodified": 1796516766
+    },
+    {
+      "user": "learner1",
+      "attempt": 2,
+      "element": "cmi.suspend_data",
+      "value": "1. \"Verdadero o falso\"; Puntuación: 100%; Peso: 100%.\t2. \"Adivina\"; Puntuación: 0%; Peso: 100%",
+      "timemodified": 1796516766
+    },
+    {
+      "user": "learner1",
+      "attempt": 2,
+      "element": "cmi.core.total_time",
+      "value": "00:00:08.09",
+      "timemodified": 1796516766
+    },
+    {
+      "user": "learner2",
+      "attempt": 1,
+      "element": "x.start.time",
+      "value": "1796516769",
+      "timemodified": 1796516769
+    },
+    {
+      "user": "learner2",
+      "attempt": 1,
+      "element": "cmi.core.score.raw",
+      "value": "50",
+      "timemodified": 1796516778
+    },
+    {
+      "user": "learner2",
+      "attempt": 1,
+      "element": "cmi.core.score.max",
+      "value": "100",
+      "timemodified": 1796516778
+    },
+    {
+      "user": "learner2",
+      "attempt": 1,
+      "element": "cmi.core.score.min",
+      "value": "0",
+      "timemodified": 1796516778
+    },
+    {
+      "user": "learner2",
+      "attempt": 1,
+      "element": "cmi.core.lesson_status",
+      "value": "passed",
+      "timemodified": 1796516778
+    },
+    {
+      "user": "learner2",
+      "attempt": 1,
+      "element": "cmi.core.exit",
+      "value": "logout",
+      "timemodified": 1796516778
+    },
+    {
+      "user": "learner2",
+      "attempt": 1,
+      "element": "cmi.suspend_data",
+      "value": "1. \"Verdadero o falso\"; Puntuación: 100%; Peso: 100%.\t2. \"Adivina\"; Puntuación: 0%; Peso: 100%",
+      "timemodified": 1796516778
+    },
+    {
+      "user": "learner2",
+      "attempt": 1,
+      "element": "cmi.core.total_time",
+      "value": "00:00:08.10",
+      "timemodified": 1796516778
+    },
+    {
+      "user": "learner2",
+      "attempt": 2,
+      "element": "x.start.time",
+      "value": "1796516781",
+      "timemodified": 1796516781
+    },
+    {
+      "user": "learner2",
+      "attempt": 2,
+      "element": "cmi.core.total_time",
+      "value": "00:00:08.09",
+      "timemodified": 1796516789
+    },
+    {
+      "user": "learner2",
+      "attempt": 2,
+      "element": "cmi.core.score.raw",
+      "value": "0",
+      "timemodified": 1796516789
+    },
+    {
+      "user": "learner2",
+      "attempt": 2,
+      "element": "cmi.core.score.max",
+      "value": "100",
+      "timemodified": 1796516789
+    },
+    {
+      "user": "learner2",
+      "attempt": 2,
+      "element": "cmi.core.score.min",
+      "value": "0",
+      "timemodified": 1796516789
+    },
+    {
+      "user": "learner2",
+      "attempt": 2,
+      "element": "cmi.core.lesson_status",
+      "value": "failed",
+      "timemodified": 1796516789
+    },
+    {
+      "user": "learner2",
+      "attempt": 2,
+      "element": "cmi.core.exit",
+      "value": "suspend",
+      "timemodified": 1796516789
+    },
+    {
+      "user": "learner2",
+      "attempt": 2,
+      "element": "cmi.suspend_data",
+      "value": "1. \"Verdadero o falso\"; Puntuación: 0%; Peso: 100%.\t2. \"Adivina\"; Puntuación: 0%; Peso: 100%",
+      "timemodified": 1796516789
+    },
+    {
+      "user": "learner2",
+      "attempt": 3,
+      "element": "x.start.time",
+      "value": "1796516793",
+      "timemodified": 1796516793
+    },
+    {
+      "user": "learner2",
+      "attempt": 3,
+      "element": "cmi.core.exit",
+      "value": "suspend",
+      "timemodified": 1796516801
+    },
+    {
+      "user": "learner2",
+      "attempt": 3,
+      "element": "cmi.core.total_time",
+      "value": "00:00:08.10",
+      "timemodified": 1796516801
+    },
+    {
+      "user": "learner2",
+      "attempt": 3,
+      "element": "cmi.core.score.raw",
+      "value": "50",
+      "timemodified": 1796516801
+    },
+    {
+      "user": "learner2",
+      "attempt": 3,
+      "element": "cmi.core.score.max",
+      "value": "100",
+      "timemodified": 1796516801
+    },
+    {
+      "user": "learner2",
+      "attempt": 3,
+      "element": "cmi.core.score.min",
+      "value": "0",
+      "timemodified": 1796516801
+    },
+    {
+      "user": "learner2",
+      "attempt": 3,
+      "element": "cmi.core.lesson_status",
+      "value": "passed",
+      "timemodified": 1796516801
+    },
+    {
+      "user": "learner2",
+      "attempt": 3,
+      "element": "cmi.suspend_data",
+      "value": "1. \"Verdadero o falso\"; Puntuación: 100%; Peso: 100%.\t2. \"Adivina\"; Puntuación: 0%; Peso: 100%",
+      "timemodified": 1796516801
+    },
+    {
+      "user": "learner3",
+      "attempt": 1,
+      "element": "x.start.time",
+      "value": "1796516804",
+      "timemodified": 1796516804
+    },
+    {
+      "user": "learner3",
+      "attempt": 1,
+      "element": "cmi.core.score.raw",
+      "value": "50",
+      "timemodified": 1796516813
+    },
+    {
+      "user": "learner3",
+      "attempt": 1,
+      "element": "cmi.core.score.max",
+      "value": "100",
+      "timemodified": 1796516813
+    },
+    {
+      "user": "learner3",
+      "attempt": 1,
+      "element": "cmi.core.score.min",
+      "value": "0",
+      "timemodified": 1796516813
+    },
+    {
+      "user": "learner3",
+      "attempt": 1,
+      "element": "cmi.core.lesson_status",
+      "value": "passed",
+      "timemodified": 1796516813
+    },
+    {
+      "user": "learner3",
+      "attempt": 1,
+      "element": "cmi.core.exit",
+      "value": "logout",
+      "timemodified": 1796516813
+    },
+    {
+      "user": "learner3",
+      "attempt": 1,
+      "element": "cmi.suspend_data",
+      "value": "1. \"Verdadero o falso\"; Puntuación: 100%; Peso: 100%.\t2. \"Adivina\"; Puntuación: 0%; Peso: 100%",
+      "timemodified": 1796516813
+    },
+    {
+      "user": "learner3",
+      "attempt": 1,
+      "element": "cmi.core.total_time",
+      "value": "00:00:08.09",
+      "timemodified": 1796516813
+    },
+    {
+      "user": "learner3",
+      "attempt": 2,
+      "element": "x.start.time",
+      "value": "1796516816",
+      "timemodified": 1796516816
+    },
+    {
+      "user": "learner3",
+      "attempt": 2,
+      "element": "cmi.core.total_time",
+      "value": "00:00:05.00",
+      "timemodified": 1796516821
+    },
+    {
+      "user": "learner3",
+      "attempt": 2,
+      "element": "cmi.core.score.raw",
+      "value": "0",
+      "timemodified": 1796516821
+    },
+    {
+      "user": "learner3",
+      "attempt": 2,
+      "element": "cmi.core.score.max",
+      "value": "100",
+      "timemodified": 1796516821
+    },
+    {
+      "user": "learner3",
+      "attempt": 2,
+      "element": "cmi.core.score.min",
+      "value": "0",
+      "timemodified": 1796516821
+    },
+    {
+      "user": "learner3",
+      "attempt": 2,
+      "element": "cmi.core.lesson_status",
+      "value": "failed",
+      "timemodified": 1796516821
+    },
+    {
+      "user": "learner3",
+      "attempt": 2,
+      "element": "cmi.core.exit",
+      "value": "suspend",
+      "timemodified": 1796516821
+    },
+    {
+      "user": "learner3",
+      "attempt": 2,
+      "element": "cmi.suspend_data",
+      "value": "1. \"Verdadero o falso\"; Puntuación: 0%; Peso: 100%.\t2. \"Adivina\"; Puntuación: 0%; Peso: 100%",
+      "timemodified": 1796516821
+    }
+  ],
+  "configurations": {
+    "highest": {
+      "grademethod": 1,
+      "whatgrade": 0,
+      "grademax": 100,
+      "finalgrades": {
+        "learner1": 50,
+        "learner2": 50,
+        "learner3": 50
+      }
+    },
+    "average": {
+      "grademethod": 1,
+      "whatgrade": 1,
+      "grademax": 100,
+      "finalgrades": {
+        "learner1": 25,
+        "learner2": 33,
+        "learner3": 25
+      }
+    },
+    "first": {
+      "grademethod": 1,
+      "whatgrade": 2,
+      "grademax": 100,
+      "finalgrades": {
+        "learner1": 0,
+        "learner2": 50,
+        "learner3": 50
+      }
+    },
+    "last": {
+      "grademethod": 1,
+      "whatgrade": 3,
+      "grademax": 100,
+      "finalgrades": {
+        "learner1": 50,
+        "learner2": 50,
+        "learner3": 50
+      }
+    },
+    "objects": {
+      "grademethod": 0,
+      "whatgrade": 0,
+      "grademax": 1,
+      "finalgrades": {
+        "learner1": 1,
+        "learner2": 1,
+        "learner3": 1
+      }
+    }
+  }
+}

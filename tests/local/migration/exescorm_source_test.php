@@ -206,6 +206,7 @@ final class exescorm_source_test extends advanced_testcase {
         $this->resetAfterTest();
         $fake = $this->make_fake_sibling_activity('exescorm', [
             'name' => 'Scorm One', 'exescormtype' => 'local', 'reference' => 'pkg.zip',
+            'grademethod' => 1, 'whatgrade' => 3,
         ]);
 
         $rows = (new exescorm_source())->list_sources();
@@ -215,6 +216,8 @@ final class exescorm_source_test extends advanced_testcase {
         $this->assertSame('Scorm One', $rows[0]->name);
         $this->assertSame('local', $rows[0]->exescormtype);
         $this->assertSame('pkg.zip', $rows[0]->reference);
+        // The grading settings the attempt history is migrated with.
+        $this->assertSame([1, 3], [(int) $rows[0]->grademethod, (int) $rows[0]->whatgrade]);
     }
 
     /**
