@@ -38,12 +38,16 @@ if ! php -m | grep -qiE '^(pcov|xdebug)$'; then
     exit 1
 fi
 
-# One run at a time: every run resets the site's single PHPUnit database and
-# dataroot, and rewrites the plugin's phpunit.xml below.
+# One PHPUnit user of the site at a time: every run resets its single PHPUnit
+# database and dataroot, and this one rewrites the plugin's phpunit.xml below.
+# scripts/phpunit-docker.sh (make test) takes the same lock. Every process this
+# run starts inherits the descriptor, so the lock stays held until the last of
+# them is gone, even one left behind when this shell is killed. PHPUnit started
+# by hand (vendor/bin/phpunit) does not take it.
 mkdir -p "$PLUGIN/build/infection"
-exec 9>"$PLUGIN/build/infection/.lock"
+exec 9>"$PLUGIN/build/phpunit.lock"
 flock -n 9 || {
-    echo "[mutation] another mutation run is using this Moodle site; wait for it to finish." >&2
+    echo "[mutation] another PHPUnit or mutation run is using this Moodle site; wait for it to finish." >&2
     exit 1
 }
 
@@ -76,15 +80,22 @@ verified "$PHAR" || {
 # Its bootstrap is pointed at scripts/infection-bootstrap.php, which restores
 # PHP's native file:// wrapper once the mutant is loaded (see that file). The
 # configuration Moodle wrote is put back when the run ends, fails or is
-# interrupted; even if that is skipped (kill -9), the next run rebuilds it, and
-# the changed bootstrap only loads Moodle's own outside Infection.
+# interrupted. No trap runs on SIGKILL: the next run rebuilds the configuration
+# first, and the changed bootstrap only loads Moodle's own outside Infection.
+# Each copy is written whole to a temporary file and then moved into place, so
+# a failed write never replaces a good file.
 php "$MOODLE/admin/tool/phpunit/cli/util.php" --buildcomponentconfigs >/dev/null
-cp "$PLUGIN/phpunit.xml" "$PLUGIN/build/infection/phpunit.xml.orig"
+ORIG="$PLUGIN/build/infection/phpunit.xml.orig"
+cp "$PLUGIN/phpunit.xml" "$ORIG.tmp"
+mv -f "$ORIG.tmp" "$ORIG"
 restore_config() {
     status=$?
     # A second Ctrl-C must not cut the restore short.
     trap '' INT TERM
-    mv -f "$PLUGIN/build/infection/phpunit.xml.orig" "$PLUGIN/phpunit.xml"
+    if ! mv -f "$ORIG" "$PLUGIN/phpunit.xml"; then
+        echo "[mutation] could not put Moodle's phpunit.xml back: it is in $ORIG, and the next run rebuilds it." >&2
+        [ "$status" -ne 0 ] || status=1
+    fi
     exit "$status"
 }
 trap restore_config EXIT
@@ -92,7 +103,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 sed 's#bootstrap="[^"]*"#bootstrap="scripts/infection-bootstrap.php"#' \
     "$PLUGIN/phpunit.xml" > "$PLUGIN/phpunit.xml.tmp"
-mv "$PLUGIN/phpunit.xml.tmp" "$PLUGIN/phpunit.xml"
+# Without the mutation bootstrap every test that unpacks a package fails, and
+# Infection would count those failures as kills.
+grep -q 'bootstrap="scripts/infection-bootstrap.php"' "$PLUGIN/phpunit.xml.tmp" || {
+    rm -f "$PLUGIN/phpunit.xml.tmp"
+    echo "[mutation] could not point Moodle's phpunit.xml at the mutation bootstrap." >&2
+    exit 1
+}
+mv -f "$PLUGIN/phpunit.xml.tmp" "$PLUGIN/phpunit.xml"
 
 # --only-covering-test-cases runs just the test methods that cover a mutant, not
 # their whole files: Moodle test files are large and each test resets the database.
