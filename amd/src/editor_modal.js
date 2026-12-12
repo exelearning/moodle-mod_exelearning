@@ -37,6 +37,9 @@ let loadingModal = null;
 let editorOrigin = '*';
 
 let isSaving = false;
+// Bumped by each change of the error box: a translation that resolves after a newer
+// change must not put back what it replaced.
+let errorVersion = 0;
 let hasUnsavedChanges = false;
 let session = null;
 let requestCounter = 0;
@@ -179,6 +182,8 @@ const createLoadingModal = async() => {
     const modal = document.createElement('div');
     modal.className = 'exeweb-loading-modal';
     modal.id = 'exeweb-loading-modal';
+    // Announced: while it shows, the editor cannot be closed (see close()).
+    modal.setAttribute('role', 'status');
 
     let savingText = 'Saving...';
     let waitText = 'Please wait while the file is being saved.';
@@ -325,52 +330,47 @@ const uploadExportedFile = async(payload) => {
     formData.append('cmid', String(session.cmid));
     formData.append('sesskey', session.sesskey);
 
-    // Until the answer is read and acted on, a close by the teacher waits (see close()):
-    // fetch() resolves with the headers, before the body says what the server stored.
-    current.uploading = true;
+    // The caller holds current.uploading until this returns: fetch() resolves with the
+    // headers, before the body says what the server stored, and a close waits for it.
+    const response = await fetch(session.saveUrl, {
+        method: 'POST',
+        signal: current.controller.signal,
+        body: formData,
+        credentials: 'include',
+    });
+
+    // A non-JSON body (e.g. a web server 413 page when the package exceeds
+    // post_max_size) is a failure too, not an unreported SyntaxError.
+    let result = null;
     try {
-        const response = await fetch(session.saveUrl, {
-            method: 'POST',
-            signal: current.controller.signal,
-            body: formData,
-            credentials: 'include',
-        });
-
-        // A non-JSON body (e.g. a web server 413 page when the package exceeds
-        // post_max_size) is a failure too, not an unreported SyntaxError.
-        let result = null;
-        try {
-            result = await response.json();
-        } catch {
-            result = null;
-        }
-        if (session !== current) {
-            return;
-        }
-        if (!response.ok || !result?.success) {
-            throw new Error(result?.error || `HTTP ${response.status}`);
-        }
-
-        const updatedPackageUrl = updatePackageUrlRevision(session.packageUrl, result.revision);
-        persistUpdatedPackageUrl(updatedPackageUrl);
-        refreshActivityIframe(result.revision);
-
-        hasUnsavedChanges = false;
-        await setSaveLabel('savedsuccess', 'Saved successfully');
-        if (session !== current) {
-            return;
-        }
-        close(true);
-
-        // Reload the activity page so the server-rendered blocks (detected gradable
-        // iDevices banner, participation summary, gradebook-driven UI) reflect the
-        // re-synced gradebook after save.php re-scanned the package. Refreshing only
-        // the content iframe would leave those stale (e.g. a removed trueorfalse
-        // would still show in "Gradable iDevices detected").
-        window.location.reload();
-    } finally {
-        current.uploading = false;
+        result = await response.json();
+    } catch {
+        result = null;
     }
+    if (session !== current) {
+        return;
+    }
+    if (!response.ok || !result?.success) {
+        throw new Error(result?.error || `HTTP ${response.status}`);
+    }
+
+    const updatedPackageUrl = updatePackageUrlRevision(session.packageUrl, result.revision);
+    persistUpdatedPackageUrl(updatedPackageUrl);
+    refreshActivityIframe(result.revision);
+
+    hasUnsavedChanges = false;
+    await setSaveLabel('savedsuccess', 'Saved successfully');
+    if (session !== current) {
+        return;
+    }
+    close(true);
+
+    // Reload the activity page so the server-rendered blocks (detected gradable
+    // iDevices banner, participation summary, gradebook-driven UI) reflect the
+    // re-synced gradebook after save.php re-scanned the package. Refreshing only
+    // the content iframe would leave those stale (e.g. a removed trueorfalse
+    // would still show in "Gradable iDevices detected").
+    window.location.reload();
 };
 
 /**
@@ -384,6 +384,7 @@ const uploadExportedFile = async(payload) => {
  */
 const showSaveError = async(detail) => {
     const element = errorBox;
+    const version = ++errorVersion;
     if (!errorBox) {
         return;
     }
@@ -392,12 +393,17 @@ const showSaveError = async(detail) => {
         element.textContent = '';
         return;
     }
+    let text = detail;
     try {
-        element.textContent = await getString('editorsavefailed', 'mod_exelearning', detail);
+        text = await getString('editorsavefailed', 'mod_exelearning', detail);
     } catch {
-        element.textContent = detail;
+        // Show the detail alone.
     }
-    element.hidden = false;
+    // A newer message, or the clearing of a late export that is now uploading, wins.
+    if (version === errorVersion) {
+        element.textContent = text;
+        element.hidden = false;
+    }
 };
 
 /**
@@ -521,20 +527,27 @@ const handleBridgeMessage = async(event) => {
                 await handleSaveFailure(data.error);
                 return;
             }
-            if (!isSaving) {
-                // The export outlived its timeout: lock the save again for the upload.
-                showSaveError('');
-                await setSavingState(true);
-                if (session !== current) {
-                    return;
-                }
-            }
+            // The save is this export's from now on, before anything is awaited: a close
+            // by the teacher waits for it (see close()), and the notice of a timeout that
+            // is still being translated is not shown over it.
+            current.uploading = true;
+            showSaveError('');
+            let failure = null;
             try {
-                await uploadExportedFile(data);
-            } catch (error) {
-                if (session === current) {
-                    await handleSaveFailure(error);
+                if (!isSaving) {
+                    // The export outlived its timeout: lock the save again for the upload.
+                    await setSavingState(true);
                 }
+                if (session === current) {
+                    await uploadExportedFile(data);
+                }
+            } catch (error) {
+                failure = error;
+            } finally {
+                current.uploading = false;
+            }
+            if (failure && session === current) {
+                await handleSaveFailure(failure);
             }
             break;
         }
