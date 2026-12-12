@@ -39,6 +39,15 @@ namespace mod_exelearning\local;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class package {
+    /** All gradable iDevices are known, including a valid empty set. */
+    public const SCAN_COMPLETE = 'complete';
+
+    /** Token recovery can find iDevices but cannot prove their absence. */
+    public const SCAN_PARTIAL = 'partial';
+
+    /** No reliable list could be obtained. */
+    public const SCAN_FAILED = 'failed';
+
     /**
      * Known gradable iDevice types — INFORMATIONAL ONLY (no longer the detection gate).
      *
@@ -130,10 +139,21 @@ class package {
      * @return \stdClass[]|null
      */
     public function detect_gradable_idevices(?bool &$complete = null): ?array {
-        $complete = false;
+        $scan = $this->scan_gradable_idevices();
+        $complete = $scan['status'] === self::SCAN_COMPLETE;
+        return $scan['status'] === self::SCAN_FAILED ? null : $scan['items'];
+    }
+
+    /**
+     * Scan once and report whether absence is authoritative for gradebook sync.
+     *
+     * @return array{status: string, items: \stdClass[]} One of the SCAN_* states and the recovered items.
+     */
+    public function scan_gradable_idevices(): array {
+        $failed = ['status' => self::SCAN_FAILED, 'items' => []];
         $xml = $this->read_content_xml();
         if ($xml === null || trim($xml) === '') {
-            return null;
+            return $failed;
         }
 
         // Primary path: parse with a real XML parser so the structure traversal
@@ -142,7 +162,7 @@ class package {
         if ($dom === null) {
             // Not well-formed, but its iDevice tokens may still be recoverable.
             // load_dom() already logged why we are here.
-            return $this->detect_gradable_idevices_regex($xml);
+            return ['status' => self::SCAN_PARTIAL, 'items' => $this->detect_gradable_idevices_regex($xml)];
         }
 
         // Defence in depth: reject a document that declares its own internal
@@ -155,7 +175,7 @@ class package {
                 'mod_exelearning: content.xml declares internal XML entities and was rejected for safety.',
                 DEBUG_DEVELOPER
             );
-            return null;
+            return $failed;
         }
 
         // Every eXeLearning export has an `ode` root and at least one page. A
@@ -167,11 +187,10 @@ class package {
             || $xpath->evaluate('count(//*[local-name()="odePageId"])') < 1
         ) {
             debugging('mod_exelearning: content.xml is not an eXeLearning manifest with pages.', DEBUG_DEVELOPER);
-            return null;
+            return $failed;
         }
 
-        $complete = true;
-        return $this->detect_from_dom($dom);
+        return ['status' => self::SCAN_COMPLETE, 'items' => $this->detect_from_dom($dom)];
     }
 
     /**

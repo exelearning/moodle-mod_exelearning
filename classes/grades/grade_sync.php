@@ -156,11 +156,11 @@ final class grade_sync {
 
         // Detection. Only a complete reading may remove columns: a partial or failed
         // one says nothing about the iDevices it did not see.
-        $complete = false;
-        $detected = (new package($elpx))->detect_gradable_idevices($complete) ?? [];
+        $scan = (new package($elpx))->scan_gradable_idevices();
+        $complete = $scan['status'] === package::SCAN_COMPLETE;
         $delta['incomplete'] = $complete ? 0 : 1;
 
-        [$unique, $labelcount] = self::index_detected($instance, $detected, $delta);
+        [$unique, $labelcount] = self::index_detected($instance, $scan['items'], $delta);
 
         // Existing rows, matched by the same identity. The first row of an identity
         // wins (only possible on PostgreSQL, for rows written before this rule).

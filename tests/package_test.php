@@ -519,6 +519,24 @@ final class package_test extends advanced_testcase {
         $this->assertFalse($complete);
     }
 
+    /** An empty list authorises removal only after a complete scan. */
+    public function test_scan_distinguishes_empty_results(): void {
+        $this->resetAfterTest();
+        $cases = [
+            '<ode><odePageId>p1</odePageId></ode>' => package::SCAN_COMPLETE,
+            '<ode><odePageId>p1</odePageId>' => package::SCAN_PARTIAL,
+            '<ode/>' => package::SCAN_FAILED,
+        ];
+        foreach ($cases as $xml => $status) {
+            $scan = (new package($this->make_package_file($xml)))->scan_gradable_idevices();
+            $this->assertSame($status, $scan['status']);
+            $this->assertSame([], $scan['items']);
+            if ($status !== package::SCAN_COMPLETE) {
+                $this->assertDebuggingCalled();
+            }
+        }
+    }
+
     /**
      * Only a well-formed ODE manifest with pages gives a complete list. A document
      * that is not well-formed gives the token scan's partial list; one without an

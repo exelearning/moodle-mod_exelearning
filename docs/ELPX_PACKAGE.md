@@ -41,8 +41,13 @@ the packer's responsibility, not re-implemented here).
 `package::read_content_xml()` (`classes/local/package.php:572-590`) extracts the zip to
 a request directory and reads the root `content.xml`. Parsing is **hybrid** (DEC-26-01):
 
-1. **Primary path — DOMDocument.** `detect_gradable_idevices()`
-   (`package.php:116-132`) loads the XML via `load_dom()` (`package.php:151-187`), then
+Grade sync consumes the explicit `status` and `items` returned by
+`scan_gradable_idevices()`. Only `SCAN_COMPLETE` permits removing missing columns.
+`SCAN_PARTIAL` retains recovered items and `SCAN_FAILED` returns an empty list.
+The compatibility method `detect_gradable_idevices()` still returns null on failure.
+
+1. **Primary path — DOMDocument.** `scan_gradable_idevices()`
+   loads the XML via `load_dom()` (`package.php:151-187`), then
    `detect_from_dom()` (`package.php:204-258`) traverses by **local name** with XPath
    (`//*[local-name()="odePageId" or "pageName" or "odeIdeviceId"]`,
    `package.php:207-209`) so a namespace prefix cannot hide a marker. Each
