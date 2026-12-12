@@ -859,4 +859,30 @@ final class resume_test extends advanced_testcase {
 
         $this->assertSame(90, resume::open_attempt($instance, (int) $student->id)->itemscores[self::FIRST]['scorepct']);
     }
+
+    /**
+     * A location request is answered for what became of the position, so the viewer
+     * sends again only what may still be taken: a page it stored needs no other try,
+     * nor does one that is not a page of the package, nor a preview's or the guest's.
+     */
+    public function test_location_request_says_what_became_of_it(): void {
+        global $DB;
+        [$instance, , , $student, $context] = $this->create_activity();
+        $store = fn(array $payload, bool $preview = false, ?int $userid = null) => tracking_endpoint::store_location(
+            $instance,
+            $context,
+            $userid ?? (int) $student->id,
+            $payload,
+            $preview
+        );
+
+        $this->assertNull($store(['cmi' => []]));
+        $this->assertNull($store(['location' => ['html/page-2.html']]));
+        $this->assertSame('stored', $store(['location' => 'html/page-2.html']));
+        $this->assertSame('invalid', $store(['location' => 'html/missing.html']));
+        $this->assertSame('ignored', $store(['location' => 'index.html'], true));
+        $this->assertSame('ignored', $store(['location' => 'index.html'], false, (int) guest_user()->id));
+        $this->assertSame('html/page-2.html', resume::location($instance, $context, (int) $student->id));
+        $this->assertSame(1, $DB->count_records('exelearning_resume', ['exelearningid' => $instance->id]));
+    }
 }

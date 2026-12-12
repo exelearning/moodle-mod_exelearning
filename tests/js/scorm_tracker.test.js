@@ -33,10 +33,11 @@ const { parseSuspend, resolveObjectMap, captureItemScores, buildPayload, createS
  * Minimal XMLHttpRequest-like stub. Records calls and lets a test control the
  * resolved status and whether onload fires (async path).
  */
-function makeXhr(status, { fireLoad = true } = {}) {
+function makeXhr(status, { fireLoad = true, body = '{"ok":true}' } = {}) {
     const calls = [];
     const xhr = {
         status,
+        responseText: body,
         onload: null,
         onerror: null,
         open(method, url, async) { calls.push({ method, url, async }); },
@@ -1143,6 +1144,8 @@ describe('createScormApi: resuming an unfinished attempt', () => {
 // iframe. The tracker tells the server which page that is; the next visit reopens it.
 describe('createScormApi: remembering the package page the learner is on', () => {
     const BASE = 'https://example.test/pluginfile.php/7/mod_exelearning/content/3/';
+    // What track.php answers once it stored the position.
+    const STORED = '{"ok":true,"noop":true,"location":"stored"}';
     function config(xhr, overrides = {}) {
         return {
             cmid: 42,
@@ -1158,7 +1161,7 @@ describe('createScormApi: remembering the package page the learner is on', () =>
     }
 
     it('reports the page the learner navigates to, relative to the package', () => {
-        const xhr = makeXhr(200);
+        const xhr = makeXhr(200, { body: STORED });
         const tracker = createScormApi(config(xhr));
         tracker.reportLocation(BASE + 'html/unit-2.html?exe-teacher=1#top');
         expect(xhr.calls).toEqual([{ method: 'POST', url: 'https://example.test/track.php', async: true }]);
@@ -1166,7 +1169,7 @@ describe('createScormApi: remembering the package page the learner is on', () =>
     });
 
     it('does not report the page the visit opened on, nor the same page twice', () => {
-        const xhr = makeXhr(200);
+        const xhr = makeXhr(200, { body: STORED });
         const tracker = createScormApi(config(xhr, { location: 'html/unit-2.html' }));
         tracker.reportLocation(BASE + 'html/unit-2.html');
         expect(xhr.calls).toHaveLength(0);
@@ -1179,7 +1182,7 @@ describe('createScormApi: remembering the package page the learner is on', () =>
     // an iDevice opens the front page. `location` is the remembered page, so the page
     // the visit opens on is reported like any other.
     it('reports the page the visit opens on when the server remembers another', () => {
-        const xhr = makeXhr(200);
+        const xhr = makeXhr(200, { body: STORED });
         const tracker = createScormApi(config(xhr, { location: 'html/unit-5.html' }));
         tracker.reportLocation(BASE + 'index.html');
         expect(JSON.parse(xhr.lastPayload).location).toBe('index.html');
@@ -1194,6 +1197,7 @@ describe('createScormApi: remembering the package page the learner is on', () =>
         expect(retry).toBeTypeOf('function');
         // The connection is back.
         xhr.status = 200;
+        xhr.responseText = STORED;
         const again = retry;
         retry = null;
         again();
@@ -1209,6 +1213,7 @@ describe('createScormApi: remembering the package page the learner is on', () =>
         tracker.reportLocation(BASE + 'html/unit-4.html');
         const stale = retry;
         xhr.status = 200;
+        xhr.responseText = STORED;
         tracker.reportLocation(BASE + 'html/unit-5.html');
         expect(xhr.calls).toHaveLength(2);
         stale();
@@ -1216,7 +1221,7 @@ describe('createScormApi: remembering the package page the learner is on', () =>
     });
 
     it('sends a position that never reached the server again', () => {
-        const xhr = makeXhr(200, { fireLoad: false });
+        const xhr = makeXhr(200, { fireLoad: false, body: STORED });
         let retry = null;
         const tracker = createScormApi(config(xhr, { setTimeout: (fn) => { retry = fn; return 1; } }));
         tracker.reportLocation(BASE + 'html/unit-4.html');
@@ -1225,7 +1230,7 @@ describe('createScormApi: remembering the package page the learner is on', () =>
     });
 
     it('reads the package root as its front page and decodes page names', () => {
-        const xhr = makeXhr(200);
+        const xhr = makeXhr(200, { body: STORED });
         const tracker = createScormApi(config(xhr, { location: 'html/unit-2.html' }));
         tracker.reportLocation(BASE);
         expect(JSON.parse(xhr.lastPayload).location).toBe('index.html');
@@ -1234,7 +1239,7 @@ describe('createScormApi: remembering the package page the learner is on', () =>
     });
 
     it('ignores anything outside the package, and stays silent without a package base', () => {
-        const xhr = makeXhr(200);
+        const xhr = makeXhr(200, { body: STORED });
         const tracker = createScormApi(config(xhr));
         tracker.reportLocation('https://elsewhere.test/page.html');
         tracker.reportLocation('about:blank');
@@ -1244,7 +1249,7 @@ describe('createScormApi: remembering the package page the learner is on', () =>
     });
 
     it('follows the viewer iframe as the learner moves through the package', () => {
-        const xhr = makeXhr(200);
+        const xhr = makeXhr(200, { body: STORED });
         createScormApi(config(xhr));
         document.body.innerHTML = '<iframe id="exelearningobject"></iframe><iframe id="other"></iframe>';
         const frame = document.getElementById('exelearningobject');
@@ -1258,7 +1263,7 @@ describe('createScormApi: remembering the package page the learner is on', () =>
     });
 
     it('stops following the iframe once destroyed', () => {
-        const xhr = makeXhr(200);
+        const xhr = makeXhr(200, { body: STORED });
         const { destroy } = createScormApi(config(xhr));
         document.body.innerHTML = '<iframe id="exelearningobject"></iframe>';
         const frame = document.getElementById('exelearningobject');
@@ -1269,4 +1274,66 @@ describe('createScormApi: remembering the package page the learner is on', () =>
         frame.dispatchEvent(new Event('load'));
         expect(xhr.calls).toHaveLength(0);
     });
+    // track.php is a Moodle AJAX script: a failed request (an expired session, a lock
+    // held too long) comes back with HTTP 200 and the error in the body.
+    it.each([
+        ['a Moodle error', '{"error":"Your session has most likely timed out","errorcode":"sessionerroruser"}'],
+        ['an empty body', ''],
+        ['a page that is not JSON', '<html>Log in</html>'],
+        ['an answer that says nothing of the position', '{"ok":true,"noop":true}'],
+    ])('sends again a position answered with %s', (label, body) => {
+        let retry = null;
+        const tracker = createScormApi(config(makeXhr(200, { body }), { setTimeout: (fn) => { retry = fn; return 1; } }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        expect(retry).toBeTypeOf('function');
+    });
+
+    // Not a page of the package, or a preview: no retry changes the answer.
+    it.each(['stored', 'invalid', 'ignored'])('does not send again a position the server answered as %s', (location) => {
+        let retry = null;
+        const xhr = makeXhr(200, { body: JSON.stringify({ ok: true, noop: true, location }) });
+        const tracker = createScormApi(config(xhr, { setTimeout: (fn) => { retry = fn; return 1; } }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        expect(xhr.calls).toHaveLength(1);
+        expect(retry).toBeNull();
+    });
+
+    // Two requests in flight can reach the server in either order. One at a time, an
+    // older position can never be stored after a newer one.
+    it('sends one position at a time, and the latest once the earlier is answered', () => {
+        const xhrs = [];
+        const tracker = createScormApi(config(null, {
+            xhrFactory: () => { const x = makeXhr(200, { fireLoad: false, body: STORED }); xhrs.push(x); return x; },
+        }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        tracker.reportLocation(BASE + 'html/unit-5.html');
+        tracker.reportLocation(BASE + 'html/unit-6.html');
+        expect(xhrs).toHaveLength(1);
+        xhrs[0].onload();
+        expect(xhrs).toHaveLength(2);
+        expect(JSON.parse(xhrs[1].lastPayload).location).toBe('html/unit-6.html');
+        xhrs[1].onload();
+        expect(xhrs).toHaveLength(2);
+    });
+
+    it('sends no position, not even one due again, once destroyed', () => {
+        const xhrs = [];
+        let retry = null;
+        const { reportLocation, destroy } = createScormApi(config(null, {
+            xhrFactory: () => { const x = makeXhr(503, { fireLoad: false }); xhrs.push(x); return x; },
+            setTimeout: (fn) => { retry = fn; return 1; },
+            clearTimeout: () => { retry = null; },
+        }));
+        reportLocation(BASE + 'html/unit-4.html');
+        xhrs[0].onload();
+        const due = retry;
+        reportLocation(BASE + 'html/unit-5.html');
+        destroy();
+        xhrs[1].onload();                               // its answer comes after the viewer went
+        expect(retry).toBeNull();
+        due();
+        reportLocation(BASE + 'html/unit-6.html');
+        expect(xhrs).toHaveLength(2);
+    });
 });
+

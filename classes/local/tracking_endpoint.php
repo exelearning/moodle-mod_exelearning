@@ -62,6 +62,38 @@ final class tracking_endpoint {
     }
 
     /**
+     * Stores the package page a learner moved to and says what became of it (DEC-193-01).
+     *
+     * The viewer sends the position in its own request and sends it again, a few
+     * times, until the answer says it need not: "stored"; "invalid" when it is not a
+     * page of the package, which no retry changes; "ignored" for a preview or the
+     * guest account, which leave no trace. A failure to store it (the learner's lock
+     * stayed held) is thrown, and the error answer leaves the viewer to try again.
+     *
+     * @param \stdClass $exe The exelearning instance record.
+     * @param \context $context The activity context.
+     * @param int $userid The user the request is from.
+     * @param array $payload The decoded request body.
+     * @param bool $ispreview Whether the request is an authorised preview.
+     * @return string|null What became of the position, or null when the request names none.
+     */
+    public static function store_location(
+        \stdClass $exe,
+        \context $context,
+        int $userid,
+        array $payload,
+        bool $ispreview
+    ): ?string {
+        if (!isset($payload['location']) || !is_string($payload['location'])) {
+            return null;
+        }
+        if ($ispreview || isguestuser($userid)) {
+            return 'ignored';
+        }
+        return resume::save_location($exe, $context, $userid, $payload['location']) ? 'stored' : 'invalid';
+    }
+
+    /**
      * Builds the config handed to js/scorm_tracker.js createScormApi().
      *
      * @param int $cmid Course module id.
