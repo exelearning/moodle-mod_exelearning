@@ -615,6 +615,59 @@ final class track_test extends advanced_testcase {
     }
 
     /**
+     * The save_track web service passes on the session token its caller sends. One
+     * longer than the column it is stored in is cut to fit: the commit is recorded, and
+     * a later commit with the same token lands on the same attempt.
+     */
+    public function test_ingest_fits_a_long_session_token_to_its_column(): void {
+        [$instance, $student] = $this->create_activity_with_student();
+        // 76 characters; exelearning_attempt.sessiontoken holds 40.
+        $token = str_repeat('mobile-app-session-', 4);
+
+        $first = $this->submit_two_idevice_visit($instance, $student, $token, 50.0, 50.0, null);
+        $second = $this->submit_two_idevice_visit($instance, $student, $token, 100.0, 50.0, null);
+
+        $this->assertSame([1, 1], [$first['attempt'], $second['attempt']]);
+        $this->assertSame(1, \mod_exelearning\local\attempts::count_user_attempts($instance->id, $student->id));
+    }
+
+    /**
+     * Two long tokens that start alike are two sessions. Cut to fit the column they
+     * would be one, and the second sitting would overwrite the first attempt.
+     */
+    public function test_ingest_keeps_apart_long_session_tokens_that_start_alike(): void {
+        [$instance, $student] = $this->create_activity_with_student();
+        // 58 characters each; the first 57 are the same.
+        $token = str_repeat('mobile-app-session-', 3);
+
+        $first = $this->submit_two_idevice_visit($instance, $student, $token . 'A', 100.0, 100.0, null);
+        $second = $this->submit_two_idevice_visit($instance, $student, $token . 'B', 0.0, 50.0, null);
+
+        $this->assertSame([1, 2], [$first['attempt'], $second['attempt']]);
+        $this->assertEqualsWithDelta(100.0, $this->attempt_rows($instance, (int) $student->id, 1)[0], 0.0001);
+    }
+
+    /**
+     * A session that is not text is no session token. track.php passes on whatever
+     * the JSON body holds, and an array would become the token "Array".
+     */
+    public function test_ingest_takes_a_session_that_is_not_text_as_none(): void {
+        global $DB;
+        [$instance, $student] = $this->create_activity_with_student();
+        [$course, $cm] = $this->course_and_cm($instance);
+
+        $result = track::ingest($instance, $course, $cm, $student->id, [
+            'session' => ['a'],
+            'cmi' => ['cmi.core.score.raw' => '80', 'cmi.core.score.max' => '100'],
+        ], false);
+
+        $this->assertTrue($result['ok']);
+        $tokens = $DB->get_fieldset_select('exelearning_attempt', 'sessiontoken', 'exelearningid = ?', [$instance->id]);
+        $this->assertNotEmpty($tokens);
+        $this->assertSame([], array_filter($tokens, static fn($token): bool => (string) $token !== ''));
+    }
+
+    /**
      * Returns the rows recorded for one attempt as itemnumber => rawscore.
      *
      * @param \stdClass $instance
