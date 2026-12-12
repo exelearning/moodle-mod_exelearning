@@ -262,6 +262,45 @@ final class migration_service_test extends advanced_testcase {
     }
 
     /**
+     * Publishing claims the source before learners can see the target. When another
+     * run claimed it first (two administrators, or the task and the page), this one
+     * fails with its target still hidden, so nobody answers in the activity its
+     * compensation then deletes, and the other run's mapping is left as it was.
+     */
+    public function test_target_is_shown_only_once_its_source_is_claimed(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $sourcecm = $this->standin_cm($course->id);
+        $targetcm = $this->standin_cm($course->id);
+        set_coursemodule_visible($targetcm->id, 0);
+        $claim = ['sourcecomponent' => 'mod_exeweb', 'sourcecmid' => $sourcecm->id];
+        $DB->insert_record('exelearning_migration', (object) ($claim + [
+            'targetcmid' => 999, 'userid' => 2, 'timecreated' => 1, 'timemodified' => 1,
+        ]));
+        $source = $this->make_source_row(['cmid' => $sourcecm->id, 'course' => (int) $course->id, 'cmvisible' => 1]);
+
+        try {
+            migration_service::publish($this->make_stub([]), $source, (object) ['cm' => $targetcm]);
+            $this->fail('The source was claimed by another run');
+        } catch (\dml_exception $e) {
+            $this->assertSame(0, (int) $DB->get_field('course_modules', 'visible', ['id' => $targetcm->id]));
+            $this->assertSame([999], array_map('intval', $DB->get_fieldset_select(
+                'exelearning_migration',
+                'targetcmid',
+                'sourcecomponent = :sourcecomponent AND sourcecmid = :sourcecmid',
+                $claim
+            )));
+        }
+
+        $DB->delete_records('exelearning_migration', $claim);
+        migration_service::publish($this->make_stub([]), $source, (object) ['cm' => $targetcm]);
+        $this->assertSame(1, (int) $DB->get_field('course_modules', 'visible', ['id' => $targetcm->id]));
+        $this->assertEquals($targetcm->id, $DB->get_field('exelearning_migration', 'targetcmid', $claim));
+    }
+
+    /**
      * Blocked statuses skip without creating any module, and fire activity_skipped.
      */
     public function test_blocked_statuses_skip_without_creating_module(): void {

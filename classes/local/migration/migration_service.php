@@ -120,6 +120,40 @@ final class migration_service {
     }
 
     /**
+     * Claims the source for the target and shows the target as the source is.
+     *
+     * Everything is in place: learners can open it, if they could open the source.
+     * The mapping goes first, in the same transaction, so a run that lost the source
+     * to another (its unique index) fails before anyone sees its target, and a target
+     * that could not be shown leaves no mapping that would mark the source as
+     * migrated (DEC-194-01).
+     *
+     * @param source_interface $src The sibling source handler.
+     * @param \stdClass $source A row from $src->list_sources().
+     * @param \stdClass $target The target from activity_builder::create_from_source().
+     * @throws \dml_exception When the source is claimed already, or the target cannot be shown.
+     */
+    public static function publish(source_interface $src, \stdClass $source, \stdClass $target): void {
+        global $DB, $USER;
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            $now = time();
+            $DB->insert_record('exelearning_migration', (object) [
+                'sourcecomponent' => $src->get_component(),
+                'sourcecmid'      => (int) $source->cmid,
+                'targetcmid'      => (int) $target->cm->id,
+                'userid'          => (int) $USER->id,
+                'timecreated'     => $now,
+                'timemodified'    => $now,
+            ]);
+            activity_builder::show_as_source($target, $source);
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
+        }
+    }
+
+    /**
      * Migrates a single source activity, rolling back any partial failure.
      *
      * @param source_interface $src The sibling source handler.
@@ -127,7 +161,7 @@ final class migration_service {
      * @return migration_result
      */
     public static function migrate_one(source_interface $src, \stdClass $source): migration_result {
-        global $CFG, $DB, $USER;
+        global $CFG, $DB;
         require_once($CFG->dirroot . '/mod/exelearning/lib.php');
 
         // 1. Idempotency. Kept as an explicit DB check even though list_sources()
@@ -184,17 +218,7 @@ final class migration_service {
                     $target->instance
                 );
             }
-            // Everything is in place: learners can open it, if they could open the source.
-            activity_builder::show_as_source($target, $source);
-            $now = time();
-            $DB->insert_record('exelearning_migration', (object) [
-                'sourcecomponent' => $src->get_component(),
-                'sourcecmid'      => (int) $source->cmid,
-                'targetcmid'      => $targetcmid,
-                'userid'          => (int) $USER->id,
-                'timecreated'     => $now,
-                'timemodified'    => $now,
-            ]);
+            self::publish($src, $source, $target);
         } catch (\Throwable $e) {
             $message = $e->getMessage();
             if ($targetcmid !== null) {
