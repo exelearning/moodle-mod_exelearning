@@ -85,11 +85,12 @@ $location = \mod_exelearning\local\tracking_endpoint::store_location(
 // ingest() so the web and web-service paths cannot diverge.
 $result = \mod_exelearning\local\track::ingest($exelearning, $course, $cm, $USER->id, $payload, $ispreview);
 
-// The attempt cap is a conflict, not a server error: signal it with HTTP 409 as
-// the client shim expects (the JSON body carries the details either way).
-if (!empty($result['error']) && $result['error'] === 'maxattemptsreached') {
-    http_response_code(409);
+// The JSON body carries the details either way; the status says whether to send again.
+$status = \mod_exelearning\local\tracking_endpoint::http_status($result);
+if ($status === 503) {
+    header('Retry-After: 5');
 }
+http_response_code($status);
 
 if ($location !== null) {
     $result['location'] = $location;

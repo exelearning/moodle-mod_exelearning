@@ -447,6 +447,44 @@ final class external_test extends advanced_testcase {
         $this->assertEqualsWithDelta(40.0, $this->published_grade(2), 0.0001);
     }
 
+    /**
+     * A submission the server refuses comes back unrecorded with its warning code and a
+     * message: for an attempt a teacher deleted, and for a lock timeout, which the app
+     * sends again.
+     */
+    public function test_save_track_says_why_a_submission_was_not_recorded(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/exelearning/tests/fixtures/refusing_lock_factory.php');
+        $this->setUser($this->student);
+        $track = [
+            'session'  => 'mobileSess3',
+            'scoreraw' => 80,
+            'scoremax' => 100,
+            'status'   => 'completed',
+            'itemscores' => [['objectid' => $this->objectid_for(1), 'scorepct' => 80.0, 'weighted' => 100.0]],
+        ];
+        $submit = fn() => external_api::clean_returnvalue(
+            save_track::execute_returns(),
+            save_track::execute($this->instance->id, $track)
+        );
+        $this->assertTrue($submit()['status']);
+        $instance = $DB->get_record('exelearning', ['id' => $this->instance->id], '*', MUST_EXIST);
+        \mod_exelearning\local\attempts::delete_attempt($instance, (int) $this->student->id, 1);
+
+        $deleted = $submit();
+        $CFG->lock_factory = '\\mod_exelearning\\fixtures\\refusing_lock_factory';
+        $track['session'] = 'mobileSess4';
+        $locked = $submit();
+
+        foreach (['attemptdeleted' => $deleted, 'locktimeout' => $locked] as $code => $result) {
+            $this->assertFalse($result['status']);
+            $this->assertSame(0, $result['attempt']);
+            $this->assertSame($code, $result['warnings'][0]['warningcode']);
+            $this->assertSame(get_string('error_' . $code, 'mod_exelearning'), $result['warnings'][0]['message']);
+        }
+        $this->assertSame(0, $DB->count_records('exelearning_attempt', ['exelearningid' => $this->instance->id]));
+    }
+
     public function test_save_track_ignores_unknown_objectid(): void {
         global $DB;
         $this->setUser($this->student);

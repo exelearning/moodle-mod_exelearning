@@ -35,6 +35,8 @@ require_once($CFG->dirroot . '/mod/exelearning/lib.php');
  * @copyright  2026 ATE (Área de Tecnología Educativa)
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_exelearning\local\resume
+ * @covers     \mod_exelearning\local\track
+ * @covers     \mod_exelearning\local\attempts
  */
 final class resume_test extends advanced_testcase {
     /** @var string Objectid of the gradable iDevice on the fixture's first page. */
@@ -47,15 +49,16 @@ final class resume_test extends advanced_testcase {
      * Creates a two-page activity (one gradable iDevice per page) with one student.
      *
      * @param array $record Extra generator fields.
+     * @param array $courserecord Extra course fields.
      * @return array{0: \stdClass, 1: \stdClass, 2: \stdClass, 3: \stdClass, 4: \context_module}
      *         [instance, course, cm, student, context].
      */
-    private function create_activity(array $record = []): array {
+    private function create_activity(array $record = [], array $courserecord = []): array {
         global $DB;
         $this->resetAfterTest();
         $this->setAdminUser();
 
-        $course = $this->getDataGenerator()->create_course();
+        $course = $this->getDataGenerator()->create_course($courserecord);
         $instance = $this->getDataGenerator()->get_plugin_generator('mod_exelearning')->create_instance(
             ['course' => $course->id, 'packagefilepath' => 'research/fixtures/elpx/multipage-gradable.elpx'] + $record
         );
@@ -884,5 +887,204 @@ final class resume_test extends advanced_testcase {
         $this->assertSame('ignored', $store(['location' => 'index.html'], false, (int) guest_user()->id));
         $this->assertSame('html/page-2.html', resume::location($instance, $context, (int) $student->id));
         $this->assertSame(1, $DB->count_records('exelearning_resume', ['exelearningid' => $instance->id]));
+    }
+
+    /**
+     * The activity with completion on passing grade, and what a commit can change.
+     *
+     * @return array Output of {@see self::create_activity()}, completion enabled.
+     */
+    private function create_tracked_activity(): array {
+        return $this->create_activity(
+            [
+                'grademodel' => EXELEARNING_GRADEMODEL_OVERALL,
+                'completion' => COMPLETION_TRACKING_AUTOMATIC,
+                'completionusegrade' => 1,
+            ],
+            ['enablecompletion' => 1]
+        );
+    }
+
+    /**
+     * Everything a commit of the learner can write: attempts, resume state, grades and
+     * completion.
+     *
+     * @param array $activity Output of {@see self::create_activity()}.
+     * @return array
+     */
+    private function tracked_state(array $activity): array {
+        global $DB;
+        [$instance, , $cm, $student] = $activity;
+        $key = ['exelearningid' => $instance->id, 'userid' => $student->id];
+        return [
+            'attempts' => array_values($DB->get_records(
+                'exelearning_attempt',
+                $key,
+                'attempt, itemnumber',
+                'id, attempt, itemnumber, rawscore, status, sessiontoken'
+            )),
+            'resume' => $DB->get_record('exelearning_resume', $key, 'attempt, suspenddata, itemscores, revokedtokens'),
+            'grades' => array_values($DB->get_records_sql(
+                'SELECT gi.itemnumber, gg.finalgrade
+                   FROM {grade_items} gi
+                   JOIN {grade_grades} gg ON gg.itemid = gi.id
+                  WHERE gi.itemmodule = ? AND gi.iteminstance = ? AND gg.userid = ?
+               ORDER BY gi.itemnumber',
+                ['exelearning', $instance->id, $student->id]
+            )),
+            'completion' => $DB->get_field(
+                'course_modules_completion',
+                'completionstate',
+                ['coursemoduleid' => $cm->id, 'userid' => $student->id]
+            ),
+        ];
+    }
+
+    /**
+     * Whether the learner's tracking lock is free, without waiting for it.
+     *
+     * @param array $activity Output of {@see self::create_activity()}.
+     * @return bool
+     */
+    private function lock_is_free(array $activity): bool {
+        [$instance, , , $student] = $activity;
+        $lock = \core\lock\lock_config::get_lock_factory('mod_exelearning')
+            ->get_lock('ingest_' . $instance->id . '_' . $student->id, 0);
+        if (!$lock) {
+            return false;
+        }
+        $lock->release();
+        return true;
+    }
+
+    /**
+     * A commit that cannot take the learner's lock, held by another operation, records
+     * nothing: no attempt, resume state, grade, completion or event. The viewer is told
+     * to send it again, and the same commit is recorded once the lock is free.
+     */
+    public function test_commit_waits_for_the_lock_another_operation_holds(): void {
+        global $CFG;
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        $activity = $this->create_tracked_activity();
+        [$instance, , , $student] = $activity;
+        $before = $this->tracked_state($activity);
+        $held = attempts::lock_user((int) $instance->id, (int) $student->id);
+        $this->assertNotNull($held);
+        $sink = $this->redirectEvents();
+        try {
+            $result = $this->commit($activity, 'visit1', [self::FIRST => 100, self::SECOND => 100], 'completed');
+        } finally {
+            $held->release();
+        }
+
+        $this->assertSame(['ok' => false, 'error' => 'locktimeout'], $result);
+        $this->assertSame([], $sink->get_events());
+        $this->assertEquals($before, $this->tracked_state($activity));
+
+        $result = $this->commit($activity, 'visit1', [self::FIRST => 100, self::SECOND => 100], 'completed');
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame(1, $result['attempt']);
+        $after = $this->tracked_state($activity);
+        $this->assertCount(3, $after['attempts']);
+        $this->assertEqualsWithDelta(100.0, (float) $after['grades'][0]->finalgrade, 0.001);
+        $this->assertNotFalse($after['resume']);
+        $this->assertNotEmpty($after['grades']);
+        $this->assertEquals(COMPLETION_COMPLETE, $after['completion']);
+        $names = array_map(static fn($event) => $event->eventname, $sink->get_events());
+        $this->assertContains('\\mod_exelearning\\event\\attempt_started', $names);
+        $this->assertContains('\\mod_exelearning\\event\\attempt_completed', $names);
+        $this->assertTrue($this->lock_is_free($activity));
+    }
+
+    /**
+     * A commit that arrives while the teacher deletes its attempt waits for the
+     * deletion, which holds the learner's lock, and writes nothing meanwhile. Sent
+     * again afterwards it finds its attempt deleted, so the deletion stays.
+     */
+    public function test_commit_cannot_undo_a_deletion_holding_the_lock(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/exelearning/tests/fixtures/refusing_lock_factory.php');
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $key = ['exelearningid' => $instance->id, 'userid' => $student->id];
+        $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete');
+        $before = $this->tracked_state($activity);
+
+        $CFG->lock_factory = '\\mod_exelearning\\fixtures\\refusing_lock_factory';
+        $result = $this->commit($activity, 'visit1', [self::FIRST => 40, self::SECOND => 70], 'incomplete', [self::SECOND]);
+        $this->assertSame(['ok' => false, 'error' => 'locktimeout'], $result);
+        $this->assertEquals($before, $this->tracked_state($activity));
+
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        attempts::delete_attempt($instance, (int) $student->id, 1);
+        $result = $this->commit($activity, 'visit1', [self::FIRST => 40, self::SECOND => 70], 'incomplete', [self::SECOND]);
+
+        $this->assertSame('attemptdeleted', $result['error']);
+        $this->assertSame(0, $DB->count_records('exelearning_attempt', $key));
+    }
+
+    /**
+     * The learner's lock is released whichever way a commit ends: recorded, refused
+     * for a deleted attempt or for the attempt limit, or failing with an exception.
+     */
+    public function test_commit_releases_the_lock_however_it_ends(): void {
+        global $CFG;
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        $activity = $this->create_activity(['maxattempt' => 1]);
+        [$instance, $course, $cm, $student] = $activity;
+
+        $this->assertTrue($this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete')['ok']);
+        $this->assertTrue($this->lock_is_free($activity));
+
+        $this->assertSame('maxattemptsreached', $this->commit($activity, 'visit2', [self::FIRST => 40], 'incomplete')['error']);
+        $this->assertTrue($this->lock_is_free($activity));
+
+        attempts::delete_attempt($instance, (int) $student->id, 1);
+        $this->assertSame('attemptdeleted', $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete')['error']);
+        $this->assertTrue($this->lock_is_free($activity));
+
+        // A course module that no longer exists fails the commit after its writes.
+        $gone = clone $cm;
+        $gone->id = -1;
+        try {
+            $this->commit([$instance, $course, $gone, $student], 'visit3', [self::FIRST => 40], 'incomplete');
+            $this->fail('The commit fails without its course module');
+        } catch (\moodle_exception $e) {
+            $this->assertTrue($this->lock_is_free($activity));
+        }
+    }
+
+    /**
+     * A viewer left open on a deleted attempt stays refused however many attempts are
+     * deleted after it, though the server lists only the latest revoked tokens. A viewer
+     * whose attempt is still there goes on recording, and a new one starts an attempt.
+     * One opened before those deletions that never recorded anything is refused too:
+     * the server cannot tell it from a viewer of a deleted attempt, and a reload fixes it.
+     */
+    public function test_viewer_of_a_deleted_attempt_stays_refused_after_many_more_deletions(): void {
+        global $DB;
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $userid = (int) $student->id;
+        $issue = fn() => resume::issue_token((int) $instance->id, $userid);
+        $old = $issue();
+        $this->commit($activity, $old, [self::FIRST => 40], 'incomplete');
+        attempts::delete_attempt($instance, $userid, 1);
+        $live = $issue();
+        $idle = $issue();
+        $this->commit($activity, $live, [self::FIRST => 60], 'incomplete');
+
+        for ($i = 0; $i < 21; $i++) {
+            $this->commit($activity, $issue(), [self::FIRST => 10], 'incomplete');
+            attempts::delete_attempt($instance, $userid, 2);
+        }
+
+        $result = $this->commit($activity, $old, [self::FIRST => 40, self::SECOND => 70], 'incomplete');
+        $this->assertSame('attemptdeleted', $result['error']);
+        $this->assertSame(0, $DB->count_records('exelearning_attempt', ['sessiontoken' => $old]));
+        $this->assertSame('attemptdeleted', $this->commit($activity, $idle, [self::FIRST => 40], 'incomplete')['error']);
+        $this->assertSame(1, $this->commit($activity, $live, [self::FIRST => 80], 'incomplete')['attempt']);
+        $this->assertSame(2, $this->commit($activity, $issue(), [self::FIRST => 20], 'incomplete')['attempt']);
     }
 }

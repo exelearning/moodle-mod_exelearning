@@ -200,8 +200,14 @@ class track {
         // shim self-heals (it retries on a failed POST once MAX has moved), but the
         // save_track WS would surface the raw dml_write_exception to the mobile client.
         // The lock covers allocation, the maxattempt cap and every write/aggregation
-        // that reads back what was just written (this plan's reasoning).
+        // that reads back what was just written (this plan's reasoning). Deleting or
+        // giving up an attempt, the remembered location and the migration of attempt
+        // history rely on it too, so a commit that cannot take it records nothing: the
+        // viewer keeps the commit and sends it again.
         $lock = attempts::lock_user((int) $exe->id, $userid);
+        if (!$lock) {
+            return ['ok' => false, 'error' => 'locktimeout'];
+        }
         try {
             // A viewer still open on an attempt a teacher deleted would record it again,
             // under a new number, with everything it holds (attempts::delete_attempt()).
@@ -400,12 +406,7 @@ class track {
                 'peritem'  => $persaved,
             ];
         } finally {
-            // On a timeout get_lock() returns false and we proceed without the lock:
-            // degraded mode equals today's unprotected behaviour, so a wedged request
-            // never blocks a legitimate commit. The guard skips release() in that case.
-            if ($lock) {
-                $lock->release();
-            }
+            $lock->release();
         }
     }
 

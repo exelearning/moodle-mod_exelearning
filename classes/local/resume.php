@@ -56,7 +56,7 @@ final class resume {
      */
     private const SUSPEND_DATA_LIMIT = 65535;
 
-    /** Session tokens of deleted attempts kept per learner: those of viewers still open. */
+    /** Session tokens of deleted attempts listed per learner, the latest ones. */
     private const REVOKED_LIMIT = 20;
 
     /** Longest package-relative page path stored (the column length). */
@@ -325,8 +325,8 @@ final class resume {
      *
      * The attempt's session tokens are revoked: a viewer still open on it would
      * otherwise record it again, under a new number, with everything it holds.
-     * session_revoked() refuses them. Only the latest few are kept, enough for the
-     * viewers a learner leaves open; a new viewer always gets a new token.
+     * session_revoked() refuses them. The latest few are listed and the rest only
+     * counted; issue_token() explains why that is enough.
      *
      * Runs under the learner's lock (attempts::delete_attempt()).
      *
@@ -345,20 +345,44 @@ final class resume {
             [time(), $exelearningid, $userid, $attempt, -$attempt]
         );
         $tokens = array_filter(array_map('strval', $tokens), static fn(string $token) => $token !== '');
+        $revoked = self::revocations($exelearningid, $userid);
+        $tokens = array_values(array_diff(array_unique($tokens), $revoked['tokens']));
         if ($tokens === []) {
             return;
         }
-        $stored = json_decode((string) $DB->get_field(
-            'exelearning_resume',
-            'revokedtokens',
-            ['exelearningid' => $exelearningid, 'userid' => $userid]
-        ), true);
-        $revoked = array_values(array_unique(array_merge(is_array($stored) ? $stored : [], array_values($tokens))));
-        self::save($exelearningid, $userid, ['revokedtokens' => json_encode(array_slice($revoked, -self::REVOKED_LIMIT))]);
+        self::save($exelearningid, $userid, ['revokedtokens' => json_encode([
+            'tokens' => array_slice(array_merge($revoked['tokens'], $tokens), -self::REVOKED_LIMIT),
+            'count' => $revoked['count'] + count($tokens),
+        ])]);
     }
 
     /**
-     * Whether a session token belongs to an attempt a teacher deleted.
+     * Issues the session token of a viewer that starts a new attempt.
+     *
+     * The token ends with the number of tokens revoked for the learner so far. A token
+     * is revoked only once it has recorded an attempt, so after it was issued: whether a
+     * revocation the server no longer lists can concern it shows in that number
+     * (session_revoked()). Without the number, a viewer left open across more deletions
+     * than the list holds would record its deleted attempt again.
+     *
+     * @param int $exelearningid The activity instance id.
+     * @param int $userid The learner.
+     * @return string
+     */
+    public static function issue_token(int $exelearningid, int $userid): string {
+        return random_string(20) . '_r' . self::revocations($exelearningid, $userid)['count'];
+    }
+
+    /**
+     * Whether a commit's session token may not record: it belongs to an attempt a teacher
+     * deleted, or it may.
+     *
+     * A listed token is refused. So is one that holds no attempt and was issued before a
+     * revocation the server no longer lists: its viewer may be open on a deleted attempt,
+     * or it may never have recorded anything, and the two cannot be told apart. Either
+     * way a reload gives it a new token. A token issued elsewhere (an older viewer, or a
+     * web service client, which chooses its own) carries no number, so only the list
+     * applies to it.
      *
      * @param int $exelearningid The activity instance id.
      * @param int $userid The learner.
@@ -370,12 +394,39 @@ final class resume {
         if ($token === '') {
             return false;
         }
-        $revoked = json_decode((string) $DB->get_field(
+        $revoked = self::revocations($exelearningid, $userid);
+        if (in_array($token, $revoked['tokens'], true)) {
+            return true;
+        }
+        $forgotten = $revoked['count'] - count($revoked['tokens']);
+        return preg_match('/^[A-Za-z0-9]{20}_r(\d{1,9})$/', $token, $issued)
+            && (int) $issued[1] < $forgotten
+            && !$DB->record_exists(
+                'exelearning_attempt',
+                ['exelearningid' => $exelearningid, 'userid' => $userid, 'sessiontoken' => $token]
+            );
+    }
+
+    /**
+     * The learner's revoked session tokens: the latest ones, and how many there were.
+     *
+     * @param int $exelearningid The activity instance id.
+     * @param int $userid The learner.
+     * @return array{tokens: string[], count: int}
+     */
+    private static function revocations(int $exelearningid, int $userid): array {
+        global $DB;
+        $stored = json_decode((string) $DB->get_field(
             'exelearning_resume',
             'revokedtokens',
             ['exelearningid' => $exelearningid, 'userid' => $userid]
         ), true);
-        return is_array($revoked) && in_array($token, $revoked, true);
+        if (is_array($stored) && array_is_list($stored)) {
+            // The plain list an earlier development version stored.
+            $stored = ['tokens' => $stored];
+        }
+        $tokens = array_values(array_filter((array) ($stored['tokens'] ?? []), 'is_string'));
+        return ['tokens' => $tokens, 'count' => max(count($tokens), (int) ($stored['count'] ?? 0))];
     }
 
     /**
@@ -506,24 +557,11 @@ final class resume {
         global $DB;
         $key = ['exelearningid' => $exelearningid, 'userid' => $userid];
         $fields['timemodified'] = time();
+        // The writers hold the learner's lock, so no other one creates the row meanwhile.
         $id = $DB->get_field('exelearning_resume', 'id', $key);
         if ($id === false) {
-            try {
-                $DB->insert_record('exelearning_resume', (object) ($key + $fields));
-                return;
-            } catch (\dml_write_exception $e) {
-                // The writers hold the learner's lock, so another one created the row
-                // only when a commit went on after its lock wait ran out. Write into it,
-                // except inside a transaction: PostgreSQL aborts it at the failed insert,
-                // so any further query would fail too.
-                if ($DB->is_transaction_started()) {
-                    throw $e;
-                }
-                $id = $DB->get_field('exelearning_resume', 'id', $key);
-                if ($id === false) {
-                    throw $e;
-                }
-            }
+            $DB->insert_record('exelearning_resume', (object) ($key + $fields));
+            return;
         }
         $DB->update_record('exelearning_resume', (object) (['id' => $id] + $fields));
     }

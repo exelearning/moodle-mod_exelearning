@@ -94,6 +94,25 @@ final class tracking_endpoint {
     }
 
     /**
+     * The HTTP status of a commit's answer.
+     *
+     * The attempt cap is a conflict (409), which no retry changes. A commit refused
+     * because the learner's lock stayed held recorded nothing (503): the viewer keeps
+     * it and sends it again. Every other answer, refused or not, is a 200 whose body
+     * says what became of the commit.
+     *
+     * @param array $result What track::ingest() returned.
+     * @return int
+     */
+    public static function http_status(array $result): int {
+        return match ($result['error'] ?? null) {
+            'maxattemptsreached' => 409,
+            'locktimeout' => 503,
+            default => 200,
+        };
+    }
+
+    /**
      * Builds the config handed to js/scorm_tracker.js createScormApi().
      *
      * @param int $cmid Course module id.
