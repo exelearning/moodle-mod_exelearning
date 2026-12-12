@@ -102,6 +102,7 @@
         <FIELD NAME="packagehash"    TYPE="char" LENGTH="40"  NOTNULL="false" SEQUENCE="false" COMMENT="Content hash of the package the stored state was produced on. It is never handed back to another package."/>
         <FIELD NAME="suspenddata"    TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Last cmi.suspend_data the package wrote for that attempt, handed back to it on the next visit. NULL once the attempt is finished or cannot be continued."/>
         <FIELD NAME="itemscores"     TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="JSON map objectid => {scorepct, weighted, title}: the results of that attempt by stable iDevice id. NULL when they are not known by objectid, in which case the attempt is not resumed."/>
+        <FIELD NAME="revokedtokens"  TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="JSON list of the session tokens of the learner's latest deleted attempts. A commit under one is refused, so a viewer left open cannot record a deleted attempt again."/>
         <FIELD NAME="timemodified"   TYPE="int"  LENGTH="10"  NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
       </FIELDS>
       <KEYS>

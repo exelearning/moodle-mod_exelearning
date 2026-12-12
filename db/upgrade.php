@@ -689,5 +689,16 @@ function xmldb_exelearning_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026120700, 'exelearning');
     }
 
+    // The session tokens of deleted attempts (DEC-193-01): a viewer left open on one
+    // must not record it again under a new number.
+    if ($oldversion < 2026120703) {
+        $table = new xmldb_table('exelearning_resume');
+        $field = new xmldb_field('revokedtokens', XMLDB_TYPE_TEXT, null, null, null, null, null, 'itemscores');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        upgrade_mod_savepoint(true, 2026120703, 'exelearning');
+    }
+
     return true;
 }

@@ -303,6 +303,7 @@ $string['privacy:metadata:exelearning_resume'] = 'Where each user left off in an
 $string['privacy:metadata:exelearning_resume:attempt'] = 'The attempt the saved progress belongs to.';
 $string['privacy:metadata:exelearning_resume:itemscores'] = 'The results of the unfinished attempt for each activity of the package.';
 $string['privacy:metadata:exelearning_resume:location'] = 'The page of the package the user last opened.';
+$string['privacy:metadata:exelearning_resume:revokedtokens'] = 'The session identifiers of the user\'s latest deleted attempts, so that a page left open cannot record them again.';
 $string['privacy:metadata:exelearning_resume:suspenddata'] = 'The progress the package saved for the unfinished attempt.';
 $string['privacy:metadata:exelearning_resume:timemodified'] = 'When the user\'s position or progress was last saved.';
 $string['privacy:metadata:exelearning_resume:userid'] = 'The user the position and progress belong to.';

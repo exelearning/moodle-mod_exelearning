@@ -62,12 +62,13 @@ class provider implements
         // Where each learner left off: the package page they last opened and the progress
         // of their unfinished attempt (DEC-193-01).
         $collection->add_database_table('exelearning_resume', [
-            'userid'       => 'privacy:metadata:exelearning_resume:userid',
-            'location'     => 'privacy:metadata:exelearning_resume:location',
-            'attempt'      => 'privacy:metadata:exelearning_resume:attempt',
-            'suspenddata'  => 'privacy:metadata:exelearning_resume:suspenddata',
-            'itemscores'   => 'privacy:metadata:exelearning_resume:itemscores',
-            'timemodified' => 'privacy:metadata:exelearning_resume:timemodified',
+            'userid'        => 'privacy:metadata:exelearning_resume:userid',
+            'location'      => 'privacy:metadata:exelearning_resume:location',
+            'attempt'       => 'privacy:metadata:exelearning_resume:attempt',
+            'suspenddata'   => 'privacy:metadata:exelearning_resume:suspenddata',
+            'itemscores'    => 'privacy:metadata:exelearning_resume:itemscores',
+            'revokedtokens' => 'privacy:metadata:exelearning_resume:revokedtokens',
+            'timemodified'  => 'privacy:metadata:exelearning_resume:timemodified',
         ], 'privacy:metadata:exelearning_resume');
 
         // The instance row records which user last edited the activity settings.

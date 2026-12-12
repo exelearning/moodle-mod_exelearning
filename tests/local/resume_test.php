@@ -509,11 +509,8 @@ final class resume_test extends advanced_testcase {
         [$instance, , , $student] = $activity;
         $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete');
         $this->assertTrue(resume::forget_attempt($instance, (int) $student->id));
-        // What report.php does when the teacher deletes attempt 1.
-        $DB->delete_records('exelearning_attempt', [
-            'exelearningid' => $instance->id, 'userid' => $student->id, 'attempt' => 1,
-        ]);
-        resume::attempt_deleted((int) $instance->id, (int) $student->id, 1);
+        // The teacher deletes attempt 1 in the attempts report.
+        attempts::delete_attempt($instance, (int) $student->id, 1);
 
         $this->commit($activity, 'visit2', [self::FIRST => 10], 'incomplete');
 
@@ -784,5 +781,82 @@ final class resume_test extends advanced_testcase {
         $this->assertSame(1, $DB->count_records('exelearning_resume', ['exelearningid' => $instance->id]));
         $this->assertSame('index.html', resume::location($instance, $context, (int) $student->id));
         $this->assertNotNull(resume::open_attempt($instance, (int) $student->id));
+    }
+
+    /**
+     * A viewer still open on an attempt the teacher deleted cannot record it again: its
+     * commit is refused, and nothing comes back to the attempts or the gradebook. A
+     * fresh viewer starts a new attempt, which takes the number the deleted one left.
+     */
+    public function test_viewer_left_open_on_a_deleted_attempt_does_not_record_it_again(): void {
+        global $DB;
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $key = ['exelearningid' => $instance->id, 'userid' => $student->id];
+        $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete');
+        attempts::delete_attempt($instance, (int) $student->id, 1);
+
+        $result = $this->commit($activity, 'visit1', [self::FIRST => 40, self::SECOND => 70], 'incomplete', [self::SECOND]);
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame('attemptdeleted', $result['error']);
+        $this->assertSame(0, $DB->count_records('exelearning_attempt', $key));
+        $this->assertNull(resume::open_attempt($instance, (int) $student->id));
+
+        $this->assertTrue($this->commit($activity, 'visit2', [self::FIRST => 10], 'incomplete')['ok']);
+        $this->assertSame([1], array_map('intval', $DB->get_fieldset_select(
+            'exelearning_attempt',
+            'DISTINCT attempt',
+            'exelearningid = ? AND userid = ?',
+            [$instance->id, $student->id]
+        )));
+        $this->assertSame('visit2', resume::open_attempt($instance, (int) $student->id)->sessiontoken);
+    }
+
+    /**
+     * Deleting an attempt and giving one up take the learner's tracking lock, like a
+     * commit: neither goes ahead while a commit of that learner may be writing. Without
+     * the lock nothing changes, and the teacher or learner is told to try again.
+     */
+    public function test_attempt_lifecycle_waits_for_the_learners_tracking(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/exelearning/tests/fixtures/refusing_lock_factory.php');
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete');
+        $CFG->lock_factory = '\\mod_exelearning\\fixtures\\refusing_lock_factory';
+
+        $changes = [
+            fn() => attempts::delete_attempt($instance, (int) $student->id, 1),
+            fn() => resume::forget_attempt($instance, (int) $student->id),
+        ];
+        foreach ($changes as $change) {
+            try {
+                $change();
+                $this->fail('Nothing changes without the lock');
+            } catch (\moodle_exception $e) {
+                $this->assertSame('locktimeout', $e->errorcode);
+            }
+        }
+
+        $this->assertTrue($DB->record_exists('exelearning_attempt', ['exelearningid' => $instance->id, 'attempt' => 1]));
+        $this->assertSame(1, resume::open_attempt($instance, (int) $student->id)->attempt);
+    }
+
+    /**
+     * When each answer was given comes from the learner's own device, whose clock may
+     * run ahead. An answer is never taken as later than the server's own time, so a
+     * clock set in the future cannot keep an answer over the ones given after it.
+     */
+    public function test_answer_time_from_a_clock_ahead_does_not_outlive_later_answers(): void {
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $ahead = (time() + YEARSECS) * 1000;
+        $this->commit_timed($activity, [self::FIRST => 40, self::SECOND => 0], [self::FIRST => $ahead]);
+        $this->waitForSecond();
+
+        $this->commit_timed($activity, [self::FIRST => 90, self::SECOND => 0], [self::FIRST => time() * 1000]);
+
+        $this->assertSame(90, resume::open_attempt($instance, (int) $student->id)->itemscores[self::FIRST]['scorepct']);
     }
 }

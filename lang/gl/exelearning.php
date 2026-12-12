@@ -307,6 +307,7 @@ $string['privacy:metadata:exelearning_resume'] = '~Onde deixou cada usuario unha
 $string['privacy:metadata:exelearning_resume:attempt'] = '~O intento ao que pertence o progreso gardado.';
 $string['privacy:metadata:exelearning_resume:itemscores'] = '~Os resultados do intento sen rematar en cada actividade do paquete.';
 $string['privacy:metadata:exelearning_resume:location'] = '~A páxina do paquete que o usuario abriu por última vez.';
+$string['privacy:metadata:exelearning_resume:revokedtokens'] = '~Os identificadores de sesión dos últimos intentos eliminados do usuario, para que unha páxina que siga aberta non poida volver rexistralos.';
 $string['privacy:metadata:exelearning_resume:suspenddata'] = '~O progreso que o paquete gardou do intento sen rematar.';
 $string['privacy:metadata:exelearning_resume:timemodified'] = '~Cando se gardou por última vez a posición ou o progreso do usuario.';
 $string['privacy:metadata:exelearning_resume:userid'] = '~O usuario ao que pertencen a posición e o progreso.';

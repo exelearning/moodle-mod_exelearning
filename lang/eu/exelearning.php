@@ -307,6 +307,7 @@ $string['privacy:metadata:exelearning_resume'] = '~Erabiltzaile bakoitzak eXeLea
 $string['privacy:metadata:exelearning_resume:attempt'] = '~Gordetako aurrerapena zein saialdiri dagokion.';
 $string['privacy:metadata:exelearning_resume:itemscores'] = '~Amaitu gabeko saialdiaren emaitzak paketearen jarduera bakoitzean.';
 $string['privacy:metadata:exelearning_resume:location'] = '~Erabiltzaileak azkenekoz ireki zuen paketearen orria.';
+$string['privacy:metadata:exelearning_resume:revokedtokens'] = '~Erabiltzailearen ezabatutako azken saiakeren saio-identifikatzaileak, irekita jarraitzen duen orri batek berriro erregistratu ez ditzan.';
 $string['privacy:metadata:exelearning_resume:suspenddata'] = '~Paketeak amaitu gabeko saialdiaz gorde zuen aurrerapena.';
 $string['privacy:metadata:exelearning_resume:timemodified'] = '~Erabiltzailearen kokapena edo aurrerapena azkenekoz noiz gorde zen.';
 $string['privacy:metadata:exelearning_resume:userid'] = '~Kokapena eta aurrerapena zein erabiltzailerenak diren.';
