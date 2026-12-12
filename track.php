@@ -71,10 +71,14 @@ if (!isset($payload['cmi']) || !is_array($payload['cmi'])) {
 
 // The learner moved to another page of the package: remember it for their next visit
 // (DEC-193-01). A preview leaves no trace, like the rest of the tracking (DEC-0-06), and
-// the guest account is shared.
-if (!$ispreview && !isguestuser() && isset($payload['location']) && is_string($payload['location'])) {
-    \mod_exelearning\local\resume::save_location($exelearning, $context, (int) $USER->id, $payload['location']);
-}
+// the guest account is shared. The answer says what became of it.
+$location = \mod_exelearning\local\tracking_endpoint::store_location(
+    $exelearning,
+    $context,
+    (int) $USER->id,
+    $payload,
+    $ispreview
+);
 
 // All scoring logic (normalisation, objectid routing, server-side overall
 // recompute, attempt cap and completion) lives in the shared, unit-tested
@@ -85,6 +89,10 @@ $result = \mod_exelearning\local\track::ingest($exelearning, $course, $cm, $USER
 // the client shim expects (the JSON body carries the details either way).
 if (!empty($result['error']) && $result['error'] === 'maxattemptsreached') {
     http_response_code(409);
+}
+
+if ($location !== null) {
+    $result['location'] = $location;
 }
 
 echo json_encode($result);

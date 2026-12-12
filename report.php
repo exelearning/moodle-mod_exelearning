@@ -100,17 +100,9 @@ if (
         echo $OUTPUT->footer();
         exit;
     }
-    // Delete and recalculate atomically: if recalculation failed after the
-    // delete committed, the gradebook would keep the deleted attempt's grade.
-    $transaction = $DB->start_delegated_transaction();
-    $DB->delete_records('exelearning_attempt', [
-        'exelearningid' => $exelearning->id,
-        'userid'        => $deleteuser,
-        'attempt'       => $deleteattempt,
-    ]);
-    \mod_exelearning\local\resume::attempt_deleted((int) $exelearning->id, $deleteuser, $deleteattempt);
-    exelearning_recalculate_user_grades($exelearning, $deleteuser);
-    $transaction->allow_commit();
+    // Deletes and recalculates atomically, under the learner's tracking lock, and
+    // revokes the attempt's session so a viewer still open on it cannot record it again.
+    \mod_exelearning\local\attempts::delete_attempt($exelearning, $deleteuser, $deleteattempt);
     \mod_exelearning\event\attempt_deleted::create([
         'context'       => $context,
         'objectid'      => $exelearning->id,

@@ -139,9 +139,14 @@ No se construye un índice del lado de Moodle: el paquete trae su propio menú y
 - **Columnas nuevas en `exelearning_attempt`.** La posición existe aunque no haya intento
   (actividad sin calificar, [[DEC-126-01]]) y el estado es del alumno, no de cada intento.
 - **`cmi.core.lesson_location`.** El runtime no lo escribe; la página la conoce el visor.
-- **Limpiar el estado al borrar un intento.** Hay cuatro caminos que borran intentos
-  (informe, reinicio del curso, privacidad, borrado de la actividad). El estado se valida
-  contra `exelearning_attempt` cada vez que se lee, así que no hay nada que sincronizar.
+- **No limpiar nada al borrar un intento.** Se descartó tras las revisiones. El estado
+  se valida contra `exelearning_attempt` cada vez que se lee, pero el marcador de un
+  intento abandonado haría ignorar al siguiente intento que reciba su número, y un visor
+  abierto en el intento borrado lo volvería a registrar con todo lo que tiene. Borrar un
+  intento desde el informe quita su estado y su marcador, deja la página recordada y
+  revoca sus tokens de sesión (`revokedtokens`), bajo el mismo bloqueo por alumno que el
+  registro. Los otros tres caminos (reinicio del curso, privacidad, borrado de la
+  actividad) borran la fila entera.
 
 ## Consecuencias
 

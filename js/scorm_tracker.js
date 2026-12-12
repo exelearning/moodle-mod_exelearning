@@ -633,14 +633,27 @@
         // brings its own menu, so the only way to reopen the page the learner left is to
         // remember it here (DEC-193-01).
         var contentbase = config.contentbase;
+        // Set by destroy(): nothing more is sent, and answers still to come are ignored.
+        var destroyed = false;
         var lastLocation = config.location || 'index.html';
-        // A position the server did not take is sent again, a few times, while the
+        // One position travels at a time, so an older one can never reach the server
+        // after a newer one; the newest waiting goes once the one in flight is answered.
+        // A position the server did not answer for is sent again, a few times, while the
         // learner stays on that page: closing the tab there would reopen the page before.
-        function postLocation(path, retries) {
-            var retry = function () {
-                if (retries > 0 && setTimeoutFn) {
-                    setTimeoutFn(function () {
-                        if (path === lastLocation) { postLocation(path, retries - 1); }
+        var locationBusy = false, locationTries = 0, locationTimer = null;
+        function postLocation() {
+            if (destroyed || locationBusy) { return; }
+            var path = lastLocation;
+            locationBusy = true;
+            var done = function (answered) {
+                locationBusy = false;
+                if (destroyed) { return; }
+                if (path !== lastLocation) { postLocation(); return; }
+                if (!answered && locationTries > 0 && setTimeoutFn) {
+                    locationTries--;
+                    locationTimer = setTimeoutFn(function () {
+                        locationTimer = null;
+                        if (path === lastLocation) { postLocation(); }
                     }, 5000);
                 }
             };
@@ -648,10 +661,22 @@
                 var xhr = xhrFactory();
                 xhr.open('POST', trackurl, true);
                 xhr.setRequestHeader('Content-Type', 'application/json');
-                xhr.onload = function () { if (xhr.status < 200 || xhr.status >= 300) { retry(); } };
-                xhr.onerror = retry;
+                xhr.onload = function () { done(locationAnswered(xhr)); };
+                xhr.onerror = function () { done(false); };
                 xhr.send(JSON.stringify({ id: cmid, sesskey: sesskey, cmi: {}, location: path }));
-            } catch (e) { retry(); }
+            } catch (e) { done(false); }
+        }
+        // Whether the server answered for the position: it stored it, or no retry would
+        // change its answer (not a page of the package, a preview). Anything else may go
+        // through when sent again: track.php is a Moodle AJAX script, which reports a
+        // failure (an expired session, a lock held too long) with HTTP 200 and the error
+        // in the body.
+        function locationAnswered(xhr) {
+            if (xhr.status < 200 || xhr.status >= 300) { return false; }
+            try {
+                var answer = JSON.parse(xhr.responseText);
+                return !!answer && ['stored', 'invalid', 'ignored'].indexOf(answer.location) !== -1;
+            } catch (e) { return false; }
         }
         function reportLocation(href) {
             if (!contentbase || typeof href !== 'string' || href.indexOf(contentbase) !== 0) { return; }
@@ -661,7 +686,11 @@
             } catch (e) { return; }
             if (path === lastLocation) { return; }
             lastLocation = path;
-            postLocation(path, 3);
+            // The new page gets its own tries, and the old one's no longer matter.
+            locationTries = 3;
+            if (locationTimer && clearTimeoutFn) { clearTimeoutFn(locationTimer); }
+            locationTimer = null;
+            postLocation();
         }
         // load does not bubble, but a capturing listener on the document sees the iframe's:
         // the iframe is written to the page after this script runs.
@@ -710,8 +739,13 @@
             LMSGetDiagnostic:   function () { return ''; },
         };
 
+        // Stops what this tracker would do next. A request already travelling is left
+        // to arrive, and its answer is ignored.
         function destroy() {
+            destroyed = true;
             if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
+            if (locationTimer && clearTimeoutFn) { clearTimeoutFn(locationTimer); }
+            locationTimer = null;
             if (onFrameLoad) { document.removeEventListener('load', onFrameLoad, true); }
         }
 

@@ -309,6 +309,7 @@ $string['privacy:metadata:exelearning_resume'] = '~On va deixar cada usuari una 
 $string['privacy:metadata:exelearning_resume:attempt'] = '~L\'intent al qual pertany el progrés desat.';
 $string['privacy:metadata:exelearning_resume:itemscores'] = '~Els resultats de l\'intent sense acabar a cada activitat del paquet.';
 $string['privacy:metadata:exelearning_resume:location'] = '~La pàgina del paquet que l\'usuari va obrir per última vegada.';
+$string['privacy:metadata:exelearning_resume:revokedtokens'] = '~Els identificadors de sessió dels darrers intents eliminats de l\'usuari, perquè una pàgina que continuï oberta no els pugui tornar a registrar.';
 $string['privacy:metadata:exelearning_resume:suspenddata'] = '~El progrés que el paquet va desar de l\'intent sense acabar.';
 $string['privacy:metadata:exelearning_resume:timemodified'] = '~Quan es va desar per última vegada la posició o el progrés de l\'usuari.';
 $string['privacy:metadata:exelearning_resume:userid'] = '~L\'usuari al qual pertanyen la posició i el progrés.';

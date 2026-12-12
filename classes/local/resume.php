@@ -41,7 +41,12 @@ namespace mod_exelearning\local;
  * Everything here is validated against data the server owns before it is used: the page
  * must be one of the package's, the package must be the one the state was produced on,
  * and the attempt must still exist, be the learner's latest and be unfinished. Nothing
- * has to be cleaned up when an attempt is deleted or the package is replaced.
+ * has to be cleaned up when the package is replaced. Deleting an attempt does need
+ * attempt_deleted(): it drops the attempt's state and marker, keeps the page, and
+ * revokes the attempt's session tokens.
+ *
+ * Every write to a learner's row happens under their lock (attempts::lock_user()), so
+ * the location and the score requests, which travel separately, never both create it.
  */
 final class resume {
     /**
@@ -50,6 +55,9 @@ final class resume {
      * so the bound only keeps an abusive payload out of the database.
      */
     private const SUSPEND_DATA_LIMIT = 65535;
+
+    /** Session tokens of deleted attempts kept per learner: those of viewers still open. */
+    private const REVOKED_LIMIT = 20;
 
     /** Longest package-relative page path stored (the column length). */
     private const LOCATION_LIMIT = 255;
@@ -72,13 +80,23 @@ final class resume {
      * @param \context $context The activity context.
      * @param int $userid The learner.
      * @param string $location Package-relative path, e.g. html/unit-2.html.
-     * @return bool Whether the location was stored.
+     * @return bool Whether the location was stored; false only when it is not a page.
+     * @throws \moodle_exception locktimeout when the learner's lock stays held: the
+     *         location may be stored when sent again.
      */
     public static function save_location(\stdClass $exe, \context $context, int $userid, string $location): bool {
         if (!self::page_exists($exe, $context, $location)) {
             return false;
         }
-        self::save((int) $exe->id, $userid, ['location' => $location]);
+        $lock = attempts::lock_user((int) $exe->id, $userid);
+        if (!$lock) {
+            throw new \moodle_exception('locktimeout');
+        }
+        try {
+            self::save((int) $exe->id, $userid, ['location' => $location]);
+        } finally {
+            $lock->release();
+        }
         return true;
     }
 
@@ -271,16 +289,30 @@ final class resume {
      *
      * @param \stdClass $exe The exelearning instance record.
      * @param int $userid The learner.
+     * Under the learner's lock: a commit creating their next attempt meanwhile would
+     * otherwise have that attempt, not the one they saw, given up, and the allowance
+     * checked against a count already out of date.
+     *
      * @return bool Whether the attempt was given up.
+     * @throws \moodle_exception locktimeout when the learner's lock stays held.
      */
     public static function forget_attempt(\stdClass $exe, int $userid): bool {
         global $DB;
-        if (!self::can_start_new_attempt($exe, $userid)) {
-            return false;
+        $lock = attempts::lock_user((int) $exe->id, $userid);
+        if (!$lock) {
+            throw new \moodle_exception('locktimeout');
         }
-        $attempt = (int) $DB->get_field('exelearning_resume', 'attempt', ['exelearningid' => $exe->id, 'userid' => $userid]);
-        self::save((int) $exe->id, $userid, ['attempt' => -abs($attempt), 'suspenddata' => null, 'itemscores' => null]);
-        return true;
+        try {
+            if (!self::can_start_new_attempt($exe, $userid)) {
+                return false;
+            }
+            $key = ['exelearningid' => $exe->id, 'userid' => $userid];
+            $attempt = (int) $DB->get_field('exelearning_resume', 'attempt', $key);
+            self::save((int) $exe->id, $userid, ['attempt' => -abs($attempt), 'suspenddata' => null, 'itemscores' => null]);
+            return true;
+        } finally {
+            $lock->release();
+        }
     }
 
     /**
@@ -291,12 +323,20 @@ final class resume {
      * forget_attempt()) would make save_state() ignore that new attempt for good, and
      * the state of a deleted unfinished one would describe an attempt that is gone.
      *
+     * The attempt's session tokens are revoked: a viewer still open on it would
+     * otherwise record it again, under a new number, with everything it holds.
+     * session_revoked() refuses them. Only the latest few are kept, enough for the
+     * viewers a learner leaves open; a new viewer always gets a new token.
+     *
+     * Runs under the learner's lock (attempts::delete_attempt()).
+     *
      * @param int $exelearningid The activity instance id.
      * @param int $userid The learner.
      * @param int $attempt The attempt deleted.
+     * @param string[] $tokens The session tokens the attempt was recorded under.
      * @return void
      */
-    public static function attempt_deleted(int $exelearningid, int $userid, int $attempt): void {
+    public static function attempt_deleted(int $exelearningid, int $userid, int $attempt, array $tokens = []): void {
         global $DB;
         $DB->execute(
             'UPDATE {exelearning_resume}
@@ -304,6 +344,38 @@ final class resume {
               WHERE exelearningid = ? AND userid = ? AND (attempt = ? OR attempt = ?)',
             [time(), $exelearningid, $userid, $attempt, -$attempt]
         );
+        $tokens = array_filter(array_map('strval', $tokens), static fn(string $token) => $token !== '');
+        if ($tokens === []) {
+            return;
+        }
+        $stored = json_decode((string) $DB->get_field(
+            'exelearning_resume',
+            'revokedtokens',
+            ['exelearningid' => $exelearningid, 'userid' => $userid]
+        ), true);
+        $revoked = array_values(array_unique(array_merge(is_array($stored) ? $stored : [], array_values($tokens))));
+        self::save($exelearningid, $userid, ['revokedtokens' => json_encode(array_slice($revoked, -self::REVOKED_LIMIT))]);
+    }
+
+    /**
+     * Whether a session token belongs to an attempt a teacher deleted.
+     *
+     * @param int $exelearningid The activity instance id.
+     * @param int $userid The learner.
+     * @param string $token The commit's session token.
+     * @return bool
+     */
+    public static function session_revoked(int $exelearningid, int $userid, string $token): bool {
+        global $DB;
+        if ($token === '') {
+            return false;
+        }
+        $revoked = json_decode((string) $DB->get_field(
+            'exelearning_resume',
+            'revokedtokens',
+            ['exelearningid' => $exelearningid, 'userid' => $userid]
+        ), true);
+        return is_array($revoked) && in_array($token, $revoked, true);
     }
 
     /**
@@ -440,8 +512,13 @@ final class resume {
                 $DB->insert_record('exelearning_resume', (object) ($key + $fields));
                 return;
             } catch (\dml_write_exception $e) {
-                // The position and the tracking commit travel in separate requests: the
-                // other one created the row first. Write into it.
+                // The writers hold the learner's lock, so another one created the row
+                // only when a commit went on after its lock wait ran out. Write into it,
+                // except inside a transaction: PostgreSQL aborts it at the failed insert,
+                // so any further query would fail too.
+                if ($DB->is_transaction_started()) {
+                    throw $e;
+                }
                 $id = $DB->get_field('exelearning_resume', 'id', $key);
                 if ($id === false) {
                     throw $e;

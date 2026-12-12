@@ -201,9 +201,13 @@ class track {
         // save_track WS would surface the raw dml_write_exception to the mobile client.
         // The lock covers allocation, the maxattempt cap and every write/aggregation
         // that reads back what was just written (this plan's reasoning).
-        $lockfactory = \core\lock\lock_config::get_lock_factory('mod_exelearning');
-        $lock = $lockfactory->get_lock('ingest_' . $exe->id . '_' . $userid, 5);
+        $lock = attempts::lock_user((int) $exe->id, $userid);
         try {
+            // A viewer still open on an attempt a teacher deleted would record it again,
+            // under a new number, with everything it holds (attempts::delete_attempt()).
+            if (resume::session_revoked((int) $exe->id, $userid, $sessiontoken)) {
+                return ['ok' => false, 'error' => 'attemptdeleted'];
+            }
             // Resolve the attempt number (one per page load / session).
             $attempt = attempts::resolve_attempt_number($exe->id, $userid, $sessiontoken);
             // Whether this attempt already has rows, checked before any write for it:
@@ -774,7 +778,10 @@ class track {
         if (!is_array($times) || count($times) > self::MAX_CLIENT_ITEMS) {
             return [];
         }
-        return array_map('intval', array_filter($times, 'is_numeric'));
+        // The learner's device keeps this clock: one running ahead must not make an
+        // answer later than any given after it, so none is later than the server's now.
+        $now = time() * 1000;
+        return array_map(static fn($at) => min((int) $at, $now), array_filter($times, 'is_numeric'));
     }
 
     /**
