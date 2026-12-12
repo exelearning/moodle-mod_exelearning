@@ -1238,9 +1238,10 @@ final class lib_test extends advanced_testcase {
 
     /**
      * A row stored before the identity rule may hold an id that the database
-     * compares more loosely than the rule (MySQL and MariaDB ignore accents). The
-     * sync asks the database before inserting, so such a collision skips the new
-     * iDevice instead of failing; PostgreSQL, which compares exactly, registers it.
+     * compares more loosely than the rule: MySQL and MariaDB ignore accents, and a
+     * PAD SPACE collation (utf8mb4_unicode_ci, say) ignores trailing spaces. The sync
+     * asks the database before inserting, so such a collision skips the new iDevice
+     * instead of failing; PostgreSQL, which compares exactly, registers it.
      */
     public function test_sync_asks_the_database_before_inserting_an_id(): void {
         global $DB;
@@ -1248,28 +1249,40 @@ final class lib_test extends advanced_testcase {
             'packagefilepath' => $this->make_titled_package([['idevice-kept', 'trueorfalse', 'Kept']]),
             'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
         ]);
-        $DB->insert_record('exelearning_grade_item', (object) [
-            'exelearningid' => $instance->id, 'itemnumber' => 7, 'objectid' => 'idévice-legacy',
-            'idevicetype' => 'form', 'name' => 'Legacy', 'grademax' => 100, 'grademin' => 0,
-            'deleted' => 1, 'timecreated' => time(), 'timemodified' => time(),
-        ]);
+        foreach (['idévice-legacy' => 7, 'idevice-pad ' => 8] as $objectid => $itemnumber) {
+            $DB->insert_record('exelearning_grade_item', (object) [
+                'exelearningid' => $instance->id, 'itemnumber' => $itemnumber, 'objectid' => $objectid,
+                'idevicetype' => 'form', 'name' => 'Legacy', 'grademax' => 100, 'grademin' => 0,
+                'deleted' => 1, 'timecreated' => time(), 'timemodified' => time(),
+            ]);
+        }
+        // The database's own comparison, which PHP's does not reproduce.
+        $clashes = count(array_filter(['idevice-legacy', 'idevice-pad'], fn($objectid) => $DB->record_exists(
+            'exelearning_grade_item',
+            ['exelearningid' => $instance->id, 'objectid' => $objectid]
+        )));
+        if ($DB->get_dbfamily() === 'mysql') {
+            $this->assertGreaterThanOrEqual(1, $clashes, 'MySQL and MariaDB compare ids without accents');
+        } else {
+            $this->assertSame(0, $clashes);
+        }
 
         $delta = $this->resync_with_package($instance, [
             ['idevice-kept', 'trueorfalse', 'Kept'],
             ['idevice-legacy', 'form', 'Legacy'],
+            ['idevice-pad', 'form', 'Padded'],
             ['idevice-after', 'guess', 'After'],
         ]);
 
-        $loose = $DB->get_dbfamily() === 'mysql';
-        if ($loose) {
+        if ($clashes > 0) {
             $this->assertDebuggingCalled();
         }
-        $this->assertSame($loose ? 1 : 2, $delta['added']);
-        $this->assertSame($loose ? 1 : 0, $delta['unusable']);
+        $this->assertSame(3 - $clashes, $delta['added']);
+        $this->assertSame($clashes, $delta['unusable']);
         $this->assertTrue($DB->record_exists('exelearning_grade_item', [
             'exelearningid' => $instance->id, 'objectid' => 'idevice-after', 'deleted' => 0,
         ]));
-        $this->assertSame($loose ? 3 : 4, $DB->count_records('exelearning_grade_item', [
+        $this->assertSame(6 - $clashes, $DB->count_records('exelearning_grade_item', [
             'exelearningid' => $instance->id,
         ]));
     }
