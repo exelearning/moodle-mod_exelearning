@@ -325,52 +325,52 @@ const uploadExportedFile = async(payload) => {
     formData.append('cmid', String(session.cmid));
     formData.append('sesskey', session.sesskey);
 
-    // While the package travels, a close by the teacher waits (see close()).
+    // Until the answer is read and acted on, a close by the teacher waits (see close()):
+    // fetch() resolves with the headers, before the body says what the server stored.
     current.uploading = true;
-    let response;
     try {
-        response = await fetch(session.saveUrl, {
+        const response = await fetch(session.saveUrl, {
             method: 'POST',
             signal: current.controller.signal,
             body: formData,
             credentials: 'include',
         });
+
+        // A non-JSON body (e.g. a web server 413 page when the package exceeds
+        // post_max_size) is a failure too, not an unreported SyntaxError.
+        let result = null;
+        try {
+            result = await response.json();
+        } catch {
+            result = null;
+        }
+        if (session !== current) {
+            return;
+        }
+        if (!response.ok || !result?.success) {
+            throw new Error(result?.error || `HTTP ${response.status}`);
+        }
+
+        const updatedPackageUrl = updatePackageUrlRevision(session.packageUrl, result.revision);
+        persistUpdatedPackageUrl(updatedPackageUrl);
+        refreshActivityIframe(result.revision);
+
+        hasUnsavedChanges = false;
+        await setSaveLabel('savedsuccess', 'Saved successfully');
+        if (session !== current) {
+            return;
+        }
+        close(true);
+
+        // Reload the activity page so the server-rendered blocks (detected gradable
+        // iDevices banner, participation summary, gradebook-driven UI) reflect the
+        // re-synced gradebook after save.php re-scanned the package. Refreshing only
+        // the content iframe would leave those stale (e.g. a removed trueorfalse
+        // would still show in "Gradable iDevices detected").
+        window.location.reload();
     } finally {
         current.uploading = false;
     }
-
-    // A non-JSON body (e.g. a web server 413 page when the package exceeds
-    // post_max_size) is a failure too, not an unreported SyntaxError.
-    let result = null;
-    try {
-        result = await response.json();
-    } catch {
-        result = null;
-    }
-    if (session !== current) {
-        return;
-    }
-    if (!response.ok || !result?.success) {
-        throw new Error(result?.error || `HTTP ${response.status}`);
-    }
-
-    const updatedPackageUrl = updatePackageUrlRevision(session.packageUrl, result.revision);
-    persistUpdatedPackageUrl(updatedPackageUrl);
-    refreshActivityIframe(result.revision);
-
-    hasUnsavedChanges = false;
-    await setSaveLabel('savedsuccess', 'Saved successfully');
-    if (session !== current) {
-        return;
-    }
-    close(true);
-
-    // Reload the activity page so the server-rendered blocks (detected gradable
-    // iDevices banner, participation summary, gradebook-driven UI) reflect the
-    // re-synced gradebook after save.php re-scanned the package. Refreshing only
-    // the content iframe would leave those stale (e.g. a removed trueorfalse
-    // would still show in "Gradable iDevices detected").
-    window.location.reload();
 };
 
 /**
@@ -410,7 +410,8 @@ const handleSaveFailure = async(error) => {
     const current = session;
     Log.error('[editor_modal] Save failed:', error);
     await showSaveError(String(error?.message || error || 'Error'));
-    if (session === current) {
+    // A late export may have started its upload meanwhile: that keeps the save locked.
+    if (session === current && !current.uploading) {
         await setSavingState(false);
     }
 };
@@ -426,13 +427,14 @@ const requestExport = async() => {
     }
 
     const current = session;
-    // Lock synchronously, before translations or a second save shortcut can run.
+    // Lock and replace the request synchronously, before translations or a second save
+    // shortcut can run: an earlier export arriving meanwhile is no longer answerable.
+    current.requestId = nextRequestId('export');
     showSaveError('');
     await setSavingState(true);
     if (session !== current) {
         return;
     }
-    current.requestId = nextRequestId('export');
     current.timer = setTimeout(() => {
         // The request stays answerable: a slow export that still arrives is uploaded,
         // unless a new save request has replaced it.
@@ -578,7 +580,8 @@ export const close = async(skipConfirm) => {
     }
     if (!skipConfirm) {
         const shouldCancel = await checkUnsavedChanges();
-        if (shouldCancel || session !== current) {
+        // An upload may have started while the confirmation was being prepared.
+        if (shouldCancel || session !== current || current.uploading) {
             return;
         }
     }
