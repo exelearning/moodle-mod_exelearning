@@ -145,7 +145,10 @@ No se construye un índice del lado de Moodle: el paquete trae su propio menú y
   abierto en el intento borrado lo volvería a registrar con todo lo que tiene. Borrar un
   intento desde el informe quita su estado y su marcador, deja la página recordada y
   revoca sus tokens de sesión (`revokedtokens`), bajo el mismo bloqueo por alumno que el
-  registro. Los otros tres caminos (reinicio del curso, privacidad, borrado de la
+  registro. Un registro que no consigue el bloqueo no escribe nada y responde
+  `locktimeout` para que el visor lo reenvíe. La lista guarda los 20 últimos tokens y
+  cuenta todos; el token que emite `view.php` lleva esa cuenta, y uno sin intento emitido
+  antes de una revocación que ya no está en la lista se rechaza también. Los otros tres caminos (reinicio del curso, privacidad, borrado de la
   actividad) borran la fila entera.
 
 ## Consecuencias

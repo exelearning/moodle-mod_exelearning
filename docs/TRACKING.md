@@ -196,11 +196,19 @@ Deleting an attempt in the attempts report (`attempts::delete_attempt()`) does c
 up here, under the learner's tracking lock: the state and the given-up marker of that
 attempt go (the number of a deleted attempt is given out again, and its next holder
 must not be taken for the attempt given up), the remembered page stays, and the
-attempt's session tokens are revoked (`revokedtokens`, the latest 20). A viewer still
-open on the deleted attempt would otherwise record it again, under a new number, with
-everything it holds; its commits are refused with `attemptdeleted` instead, and a
-fresh viewer starts a new attempt as usual. Giving up an attempt and every write to
-the row take the same lock, so the location and score requests never both create it.
+attempt's session tokens are revoked (`revokedtokens`: the latest 20 are listed and
+every one is counted). A viewer still open on the deleted attempt would otherwise
+record it again, under a new number, with everything it holds; its commits are refused
+with `attemptdeleted` instead, and a fresh viewer starts a new attempt as usual. The
+token `view.php` issues ends with the number of tokens revoked for the learner so far,
+so the list rolling over does not make an old token valid again: a token that holds no
+attempt and was issued before a revocation no longer listed is refused too, and a
+reload gives its viewer a new one. Tokens without that number (viewers opened before
+it existed, web service clients) are checked against the list only. Giving up an
+attempt and every write to the row take the same lock, so the location and score
+requests never both create it. A commit that cannot take the lock within its wait
+records nothing and is answered `locktimeout` (HTTP 503 with `Retry-After`, or a
+`save_track` warning): the viewer keeps the commit and sends it again.
 The row is user data and follows the attempts through privacy export/deletion,
 backup/restore (without the revoked tokens, which name sessions of this site), course
 reset and instance deletion ([PRIVACY_BACKUP_FILES](PRIVACY_BACKUP_FILES.md)).
