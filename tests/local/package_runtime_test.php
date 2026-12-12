@@ -257,6 +257,27 @@ final class package_runtime_test extends advanced_testcase {
     }
 
     /**
+     * A programmatic upload, such as the Playground's, keeps revision 0. The view still
+     * scans it once, whether its content is missing or already extracted.
+     */
+    public function test_self_heal_scans_a_revision_zero_upload(): void {
+        global $DB;
+        [$instance, $contextid] = $this->create_activity(false);
+        $DB->update_record('exelearning', (object) ['id' => $instance->id, 'revision' => 0, 'gradesyncrev' => 0]);
+        $instance->revision = 0;
+        $instance->gradesyncrev = 0;
+        get_file_storage()->delete_area_files($contextid, 'mod_exelearning', 'content');
+
+        $this->assertSame(0, (int) package_manager::self_heal($contextid, $instance)->get_itemid());
+        $this->assertSame(1, $this->marked($instance));
+
+        $DB->set_field('exelearning', 'gradesyncrev', 0, ['id' => $instance->id]);
+        $instance->gradesyncrev = 0;
+        $this->assertSame(0, (int) package_manager::self_heal($contextid, $instance)->get_itemid());
+        $this->assertSame(1, $this->marked($instance));
+    }
+
+    /**
      * Makes the next sync of an activity fail, and returns what repairs it.
      *
      * A duplicate grade item makes core refuse to delete the columns of an activity
