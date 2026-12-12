@@ -365,21 +365,16 @@ final class content_domain {
      * anywhere ($CFG->allowframembedding), the list of ancestors is unknown and is not
      * restricted.
      *
-     * A PDF is not sandboxed: browsers do not run their PDF viewer in a sandboxed
-     * document, so a PDF the package opens in a new tab would not display. It is still
-     * on the activity's own origin, apart from Moodle.
-     *
-     * @param string|null $mimetype Type of the package file served; null for the player.
      * @return array Header name => value.
      */
-    public static function headers(?string $mimetype = null): array {
+    public static function headers(): array {
         global $CFG;
-        $directives = $mimetype === 'application/pdf' ? [] : ['sandbox ' . self::SANDBOX];
+        $csp = 'sandbox ' . self::SANDBOX;
         if (empty($CFG->allowframembedding)) {
-            $directives[] = "frame-ancestors 'self' " . self::app_origin();
+            $csp .= "; frame-ancestors 'self' " . self::app_origin();
         }
-        $headers = $directives ? ['Content-Security-Policy' => implode('; ', $directives)] : [];
-        return $headers + [
+        return [
+            'Content-Security-Policy' => $csp,
             'Referrer-Policy' => 'strict-origin-when-cross-origin',
             'X-Content-Type-Options' => 'nosniff',
         ];

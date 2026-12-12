@@ -117,26 +117,6 @@ final class content_endpoint_test extends advanced_testcase {
     }
 
     /**
-     * A PDF of the package is served without the sandbox, in which browsers do not run
-     * their PDF viewer, and keeps the other content headers.
-     */
-    public function test_serves_a_pdf_without_the_sandbox(): void {
-        get_file_storage()->create_file_from_string([
-            'contextid' => $this->context->id, 'component' => 'mod_exelearning', 'filearea' => 'content',
-            'itemid' => (int) $this->instance->revision, 'filepath' => '/resources/', 'filename' => 'guide.pdf',
-        ], "%PDF-1.4\n%%EOF\n");
-
-        $response = $this->request($this->file('resources/guide.pdf'));
-
-        $this->assertSame(200, $response['status']);
-        $this->assertSame('application/pdf', $response['file']->get_mimetype());
-        $this->assertSame(content_domain::headers('application/pdf'), $response['headers']);
-        $this->assertStringNotContainsString('sandbox', $response['headers']['Content-Security-Policy']);
-        $this->assertStringContainsString('frame-ancestors', $response['headers']['Content-Security-Policy']);
-        $this->assertSame('nosniff', $response['headers']['X-Content-Type-Options']);
-    }
-
-    /**
      * Files in folders are served, and a folder answers with its index page.
      */
     public function test_serves_nested_files_and_folder_indexes(): void {

@@ -190,7 +190,7 @@ the certificate and that the web server passes the host through.
 | Authenticated requests to Moodle from the package | possible | not possible |
 | Navigating the Moodle tab away, modal dialogs | possible through the Moodle page | blocked by the sandbox |
 | `localStorage`, IndexedDB of the package | shared with Moodle and every other package | separate for each activity |
-| Package URL opened outside the iframe | runs in the Moodle origin | runs in the content origin, sandboxed (a PDF is not, see Limits) |
+| Package URL opened outside the iframe | runs in the Moodle origin | runs in the content origin, sandboxed |
 | Grades and attempts | recorded | recorded |
 | Autoplay, clipboard, protected media | available | handed to the frame (`allow`) |
 | Camera, microphone, location | available, with the permissions given to the Moodle site | not available |
@@ -240,8 +240,6 @@ the certificate and that the web server passes the host through.
 - What is sent when the page is left goes in a beacon, which browsers refuse over
   64 KiB. A larger body goes in a synchronous request instead, which Firefox and Safari
   send and Chrome and Edge refuse. An ordinary save has no limit.
-- A PDF of the package is served without the sandbox, because browsers do not run their
-  PDF viewer in a sandboxed document. It keeps the other headers and its own origin.
 - The frame is handed autoplay, the clipboard and protected media. Camera, microphone
   and location are not handed over: a permission the user gave the Moodle site would
   pass to the package without a question. A package that needs them does not work on
