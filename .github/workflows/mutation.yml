@@ -21,8 +21,13 @@ on:
       - 'classes/local/**'
       - 'infection.json5'
       - 'scripts/mutation-test.sh'
+      - 'scripts/mutation-scope.sh'
+      - 'scripts/infection-kills.jq'
+      - 'scripts/test-mutation-tooling.sh'
+      - 'scripts/tests/infection-killed.json'
       - 'scripts/infection-autoload.php'
       - 'scripts/infection-bootstrap.php'
+      - 'scripts/phpunit-docker.sh'
       - '.github/workflows/mutation.yml'
   workflow_dispatch:
     inputs:
@@ -54,72 +59,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # The tooling's own checks first: they need neither Moodle nor Infection.
+      - name: Check the mutation tooling
+        run: bash scripts/test-mutation-tooling.sh
+
       - id: scope
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           INPUT_PATHS: ${{ inputs.paths }}
         run: |
-          set -f  # paths are split into words below, never globbed
-          # Shards of the full infection.json5 scope, sized to similar run times.
-          shards=$(jq -nc '[
-            {name: "grading", paths: "classes/grades classes/completion"},
-            {name: "tracking", paths: "classes/local/track.php classes/local/tracking_endpoint.php classes/local/attempts.php"},
-            {name: "package", paths: "classes/local/package_manager.php classes/local/zip_utils.php"},
-            {name: "manifest", paths: "classes/local/package.php"},
-            {name: "migration", paths: "classes/local/migration"}
-          ]')
-          # Whether Infection mutates a file. Excludes match like Infection's:
-          # substrings of the path below the source directory.
-          excludes=$(grep -v '^ *//' infection.json5 | jq -r '.source.excludes[]')
-          mutated() {
-            for e in $excludes; do case "${1#classes/*/}" in *"$e"*) return 1 ;; esac; done
-          }
-          # Every file Infection mutates must be in a shard, or a full run
-          # would skip it: one no shard names yet (a class added later) goes
-          # in a shard of its own, until it is placed in one of the above.
-          sharded=$(jq -r '.[].paths' <<< "$shards")
-          others=
-          for f in $(git ls-files 'classes/completion/*.php' 'classes/grades/*.php' 'classes/local/*.php'); do
-            mutated "$f" || continue
-            for p in $sharded; do case "$f" in "$p" | "$p"/*) continue 2 ;; esac; done
-            others="$others $f"
-          done
-          [ -z "$others" ] || shards=$(jq -c --arg paths "${others# }" '. + [{name: "other", paths: $paths}]' <<< "$shards")
-
-          smoke=true
-          if [ "$EVENT" = "pull_request" ]; then
-            base="origin/${BASE_REF}...HEAD"
-            # Mutated files with added or changed lines: what --git-diff-lines
-            # mutates. A rename counts as a new file, as for Infection below
-            # (diff.renames off); deletions and excluded files leave nothing to
-            # mutate, and Infection fails when no changed line is left.
-            source=
-            for f in $(git diff --no-renames --numstat --diff-filter=AM "$base" -- \
-              'classes/completion/*.php' 'classes/grades/*.php' 'classes/local/*.php' | awk '$1 > 0 { print $3 }'); do
-              mutated "$f" && source="$source $f"
-            done
-            tooling=$(git diff --name-only "$base" -- infection.json5 scripts/mutation-test.sh \
-              scripts/infection-autoload.php scripts/infection-bootstrap.php .github/workflows/mutation.yml)
-            # The selected shard mutates the changed lines (--git-diff-lines).
-            shards='[]'
-            [ -z "$source" ] || shards='[{"name": "selected", "paths": ""}]'
-            [ -n "$tooling" ] || smoke=false
-          elif [ -n "$INPUT_PATHS" ]; then
-            # The paths reach Infection as arguments: plain relative paths only.
-            for p in $INPUT_PATHS; do
-              case "$p" in
-                -* | *[!A-Za-z0-9_./-]*)
-                  echo "::error::Unsupported path: $p"
-                  exit 1
-                  ;;
-              esac
-              # Infection ignores a path that does not exist instead of failing.
-              [ -e "$p" ] || { echo "::error::No such path: $p"; exit 1; }
-            done
-            shards=$(jq -nc --arg paths "$INPUT_PATHS" '[{name: "selected", paths: $paths}]')
-          fi
-          [ "$smoke" = false ] || shards=$(jq -c '[{name: "smoke", paths: ""}] + .' <<< "$shards")
+          shards=$(bash scripts/mutation-scope.sh)
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
           if [ "$shards" = '[]' ]; then
             echo "No mutable PHP source or mutation tooling changed: nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
@@ -207,8 +157,8 @@ jobs:
           rm -rf build/infection-noop
           mv build/infection build/infection-noop
           sh scripts/mutation-test.sh --no-progress "$@"
-          jq -e '[.killed[] | select(.processOutput | test("There (was|were) [0-9]+ failures?:"))] | length > 0' build/infection/infection.json \
-            || { echo "::error::No mutant was killed by a failed assertion."; exit 1; }
+          jq -e -f scripts/infection-kills.jq build/infection/infection.json | jq -e '.assertion > 0' >/dev/null \
+            || { echo "::error::No mutant was killed by a failed assertion PHPUnit reported."; exit 1; }
 
       - name: Run Infection
         if: matrix.shard.name != 'smoke'
@@ -256,11 +206,12 @@ jobs:
           fi
           # Infection counts a mutant as killed whether a test failed an
           # assertion or errored (a TypeError from a mutated signature, for
-          # example). Report the two apart: only the first shows an assertion.
-          killed='{"failure": 0, "error": 0}'
+          # example). Report the two apart, read from PHPUnit's output (a
+          # heuristic, see scripts/infection-kills.jq): only the first shows an
+          # assertion; the rest includes output it does not recognise.
+          killed='{"assertion": 0, "other": 0}'
           if [ -f build/infection/infection.json ]; then
-            killed=$(jq -c '[.killed[] | (.processOutput // "") | test("There (was|were) [0-9]+ failures?:")]
-              | {failure: map(select(.)) | length, error: map(select(not)) | length}' build/infection/infection.json)
+            killed=$(jq -c -f scripts/infection-kills.jq build/infection/infection.json)
           fi
           {
           jq -r --argjson killed "$killed" '.stats | [
@@ -270,8 +221,8 @@ jobs:
             "| --- | ---: |",
             "| Mutants | \(.totalMutantsCount) |",
             "| Killed | \(.killedCount) |",
-            "| Killed by a failed assertion | \($killed.failure) |",
-            "| Killed by an error only | \($killed.error) |",
+            "| Killed by a failed assertion (PHPUnit output, heuristic) | \($killed.assertion) |",
+            "| Killed otherwise (errors, crashes, unrecognised output) | \($killed.other) |",
             "| Escaped | \(.escapedCount) |",
             "| Not covered | \(.notCoveredCount) |",
             "| Timed out | \(.timeOutCount) |",

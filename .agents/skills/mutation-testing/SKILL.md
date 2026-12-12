@@ -19,8 +19,8 @@ reference for scope, harness, metrics and measured costs.
 | More than a few hundred mutants, or a new baseline | CI without paths: the whole scope in parallel shards |
 | Infection version, bootstrap or `infection.json5` changed | Locally the `--noop` command in DEVELOPMENT, then a pull request runs the smoke shard |
 
-Local runs use the Docker site's only PHPUnit database: never run `make test` at the
-same time (a second mutation run is refused by a lock). Expect minutes per file and hours per
+Local runs use the Docker site's only PHPUnit database: a mutation run and `make test`
+share a lock, so the second one stops at once. PHPUnit started by hand does not take it. Expect minutes per file and hours per
 directory; CI is faster.
 
 A manual CI run uses shared runners for up to an hour per shard: confirm with the
@@ -35,16 +35,17 @@ gh run download <id> -R "$R" -n infection-report-selected -D build/infection-ci
 ```
 
 Leave `paths` empty for the full run; its artifacts are `infection-report-<shard>`.
-Paths are plain relative paths, space-separated.
+Paths are space-separated, from the repository root, without `.` or `..`, and each must
+hold source `infection.json5` mutates; any other path fails the run (test files restrict
+the tests only locally).
 
 ## Read the result
 
 ```bash
 jq .stats build/infection/summary.json
 jq -r '.escaped[] | "\(.mutator.originalFilePath):\(.mutator.originalStartLine) \(.mutator.mutatorName)"' build/infection/infection.json
-# Killed by a failed assertion versus only by an error.
-jq '[.killed[] | (.processOutput // "") | test("There (was|were) [0-9]+ failures?:")]
-  | {assertion: map(select(.)) | length, error: map(select(not)) | length}' build/infection/infection.json
+# Killed by a failed assertion versus anything else (a heuristic on PHPUnit's output).
+jq -f scripts/infection-kills.jq build/infection/infection.json
 ```
 
 For each escaped mutant, read its diff (`infection.log` or `.escaped[].diff`) and ask
