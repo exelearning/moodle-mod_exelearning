@@ -62,20 +62,78 @@ final class tracking_endpoint {
     }
 
     /**
+     * Stores the package page a learner moved to and says what became of it (DEC-193-01).
+     *
+     * The viewer sends the position in its own request and sends it again, a few
+     * times, until the answer says it need not: "stored"; "invalid" when it is not a
+     * page of the package, which no retry changes; "ignored" for a preview or the
+     * guest account, which leave no trace. A failure to store it (the learner's lock
+     * stayed held) is thrown, and the error answer leaves the viewer to try again.
+     *
+     * @param \stdClass $exe The exelearning instance record.
+     * @param \context $context The activity context.
+     * @param int $userid The user the request is from.
+     * @param array $payload The decoded request body.
+     * @param bool $ispreview Whether the request is an authorised preview.
+     * @return string|null What became of the position, or null when the request names none.
+     */
+    public static function store_location(
+        \stdClass $exe,
+        \context $context,
+        int $userid,
+        array $payload,
+        bool $ispreview
+    ): ?string {
+        if (!isset($payload['location']) || !is_string($payload['location'])) {
+            return null;
+        }
+        if ($ispreview || isguestuser($userid)) {
+            return 'ignored';
+        }
+        return resume::save_location($exe, $context, $userid, $payload['location']) ? 'stored' : 'invalid';
+    }
+
+    /**
+     * The HTTP status of a commit's answer.
+     *
+     * The attempt cap is a conflict (409), which no retry changes. A commit refused
+     * because the learner's lock stayed held recorded nothing (503): the viewer keeps
+     * it and sends it again. Every other answer, refused or not, is a 200 whose body
+     * says what became of the commit.
+     *
+     * @param array $result What track::ingest() returned.
+     * @return int
+     */
+    public static function http_status(array $result): int {
+        return match ($result['error'] ?? null) {
+            'maxattemptsreached' => 409,
+            'locktimeout' => 503,
+            default => 200,
+        };
+    }
+
+    /**
      * Builds the config handed to js/scorm_tracker.js createScormApi().
      *
      * @param int $cmid Course module id.
      * @param string $mode grading|preview (DEC-0-06).
-     * @param string $session Per-page attempt token, groups one page load's writes.
+     * @param string $session Attempt token, groups the writes of one attempt: a new one
+     *        per page load, or the stored one when the visit continues an attempt.
+     * @param array $resume What the visit resumes (DEC-193-01): `cmi` and `itemscores`
+     *        (CMI values and results by objectid of the attempt it continues),
+     *        `contentbase` and `location` (URL the package is served from and the package
+     *        page the server remembers), `package` (the package served, named by its
+     *        content hash). Empty when it resumes nothing.
      * @return array Config, JSON-encoded by the caller into the page.
      */
-    public static function scorm_config(int $cmid, string $mode, string $session): array {
+    public static function scorm_config(int $cmid, string $mode, string $session, array $resume = []): array {
+        // The request's own identity comes first, so nothing in $resume can replace it.
         return [
             'cmid'     => $cmid,
             'trackurl' => self::endpoint_url('track.php', $cmid, $mode),
             'session'  => $session,
             'sesskey'  => sesskey(),
-        ];
+        ] + $resume;
     }
 
     /**

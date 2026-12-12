@@ -34,20 +34,34 @@ scores into the Moodle gradebook via `grade_update()`
 | `gradable` | Whether the attempt counts towards the grade (0 = recorded while the activity was not graded, DEC-124-03) | `:82` |
 | `timecreated` / `timemodified` | Timestamps | `:84-85` |
 
-(`sessiontoken` exists in the table but is not exported — it is a per-page-load
+(`sessiontoken` exists in the table but is not exported — it is a per-visit
 correlation token, not user-identifying.)
+
+`exelearning_resume` (DEC-193-01) is the second user-data table: one row per
+learner and activity with where they left off. It is declared field by field too.
+
+| Field | Meaning |
+|-------|---------|
+| `userid` | The learner the row belongs to |
+| `location` | Package page they last opened |
+| `attempt` | The unfinished attempt the stored state belongs to |
+| `suspenddata` | Progress the package saved for that attempt (`cmi.suspend_data`) |
+| `itemscores` | Results of that attempt for each iDevice (JSON) |
+| `timemodified` | Timestamp |
 
 ### Export
 
 `export_user_data()` (`provider.php:145-190`) iterates approved
 `context_module`s, reads that user's attempts ordered by `attempt, itemnumber`,
 and writes them through `writer::with_context()`. Timestamps are normalized with
-`\core_privacy\local\request\transform::datetime()` (`:181-182`).
+`\core_privacy\local\request\transform::datetime()` (`:181-182`). The learner's
+`exelearning_resume` row is exported with them under `resume`, also when they have
+a stored position but no attempt.
 
 ### Deletion — every path recalculates grades
 
-All three deletion entry points delete `exelearning_attempt` rows **and then
-recalculate the gradebook** so an erased user keeps no stale grade with no backing
+All three deletion entry points delete `exelearning_attempt` and
+`exelearning_resume` rows **and then recalculate the gradebook** so an erased user keeps no stale grade with no backing
 attempt (`clear_grades_for_users()` `:81-95`, which calls
 `exelearning_recalculate_user_grades()` → `\mod_exelearning\grades\grade_recalculator::recalculate_user()`, DEC-71-01):
 
@@ -72,6 +86,7 @@ Reverse lookups for the privacy registry: `get_contexts_for_userid()`
 | `exelearning` instance (all settings incl. `gradeenabled`, `grademodel`, `grademethod`, `gradepass`, `gradecat`, `maxattempt`, `reviewmode`, `teachermodevisible`) | Yes | always | `process_exelearning()` (`restore_…stepslib.php:60-96`) |
 | `exelearning_grade_item` | Yes | **always** (structural package metadata, not user data) | `process_exelearning_gradeitem()` (`:103-116`) |
 | `exelearning_attempt` | Yes | **only when `userinfo` is set** | `process_exelearning_attempt()` (`:123-137`) |
+| `exelearning_resume` | Yes | **only when `userinfo` is set** | `process_exelearning_resume()`; `userid` remapped, rows of unmapped users skipped |
 | `intro` files | Yes | `annotate_files('mod_exelearning','intro')` | `add_related_files(...,'intro')` |
 | `package` files (ELPX source) | Yes | `annotate_files(...,'package')` | `add_related_files(...,'package')` |
 | `content` files (extracted site) | Yes | `annotate_files(...,'content')` | `add_related_files(...,'content')` |

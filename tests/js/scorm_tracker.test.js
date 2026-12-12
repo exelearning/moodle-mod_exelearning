@@ -33,10 +33,11 @@ const { parseSuspend, resolveObjectMap, captureItemScores, buildPayload, createS
  * Minimal XMLHttpRequest-like stub. Records calls and lets a test control the
  * resolved status and whether onload fires (async path).
  */
-function makeXhr(status, { fireLoad = true } = {}) {
+function makeXhr(status, { fireLoad = true, body = '{"ok":true}' } = {}) {
     const calls = [];
     const xhr = {
         status,
+        responseText: body,
         onload: null,
         onerror: null,
         open(method, url, async) { calls.push({ method, url, async }); },
@@ -978,3 +979,361 @@ describe('createScormApi: the payload names the iDevices the learner answered', 
         expect(Object.keys(lastBody(xhr).itemscores).sort()).toEqual(['ide-guess', 'ide-p2', 'ide-tf']);
     });
 });
+
+// A resumed visit: view.php hands back the SCORM state the learner's unfinished attempt
+// left behind, so the package runtime restores its results exactly as it does when the
+// learner returns to a page within one sitting.
+describe('createScormApi: resuming an unfinished attempt', () => {
+    const STORED = 'exe12/1|ide-a;7;1;1;80;50;0;100|ide-b;7;1;1;40;50;0;100';
+    let scheduled;
+    function config(xhr) {
+        scheduled = null;
+        return {
+            cmid: 42,
+            trackurl: 'https://example.test/track.php',
+            session: 'resumedtok',
+            bindUnload: false,
+            getScoringDocument: () => document,
+            xhrFactory: () => xhr,
+            setTimeout: (fn) => { scheduled = fn; return 1; },
+            clearTimeout: () => { scheduled = null; },
+            cmi: { 'cmi.suspend_data': STORED, 'cmi.core.lesson_status': 'incomplete' },
+            // The results the server holds for the attempt, by objectid.
+            itemscores: {
+                'ide-a': { scorepct: 80, weighted: 50, title: '' },
+                'ide-b': { scorepct: 40, weighted: 50, title: '' },
+            },
+        };
+    }
+    const lastBody = (xhr) => JSON.parse(xhr.lastPayload);
+    beforeEach(() => {
+        document.body.innerHTML = '<div class="idevice_node" id="ide-a"><button id="a">Check</button></div>';
+    });
+
+    it('hands the stored state back to the runtime', () => {
+        const { api } = createScormApi(config(makeXhr(200)));
+        expect(api.LMSGetValue('cmi.suspend_data')).toBe(STORED);
+        expect(api.LMSGetValue('cmi.core.lesson_status')).toBe('incomplete');
+    });
+
+    it('sends nothing when the resumed activity is only opened', () => {
+        const xhr = makeXhr(200);
+        const { api } = createScormApi(config(xhr));
+        api.LMSInitialize('');
+        // On entry the runtime republishes the score its restored registry accounts for.
+        api.LMSSetValue('cmi.core.score.raw', '60');
+        if (scheduled) { scheduled(); }
+        expect(api.LMSFinish()).toBe('true');
+        expect(xhr.calls).toHaveLength(0);
+    });
+
+    it('commits the restored results with the new answer, and reports only that answer', () => {
+        const xhr = makeXhr(200);
+        const tracker = createScormApi(config(xhr));
+        tracker.api.LMSInitialize('');
+        tracker.noteInteraction(document.getElementById('a'));
+        tracker.api.LMSSetValue('cmi.suspend_data', 'exe12/1|ide-a;7;1;1;100;50;0;100|ide-b;7;1;1;40;50;0;100');
+        tracker.api.LMSSetValue('cmi.core.score.raw', '70');
+        scheduled();
+        expect(lastBody(xhr).session).toBe('resumedtok');
+        expect(lastBody(xhr).itemscores).toEqual({
+            'ide-a': { scorepct: 100, weighted: 50, title: '' },
+            'ide-b': { scorepct: 40, weighted: 50, title: '' },
+        });
+        expect(lastBody(xhr).answered).toEqual(['ide-a']);
+    });
+
+    it('reports a restored iDevice as answered once its score moves away from the stored one', () => {
+        const xhr = makeXhr(200);
+        const tracker = createScormApi(config(xhr));
+        tracker.api.LMSInitialize('');
+        tracker.noteInteraction(document.getElementById('a'));
+        tracker.api.LMSSetValue('cmi.suspend_data', 'exe12/1|ide-a;7;1;1;80;50;0;100|ide-b;7;1;1;90;50;0;100');
+        tracker.api.LMSSetValue('cmi.core.score.raw', '85');
+        scheduled();
+        expect(lastBody(xhr).answered.sort()).toEqual(['ide-a', 'ide-b']);
+    });
+
+    it('starts empty when there is nothing to resume', () => {
+        const { api } = createScormApi({ ...config(makeXhr(200)), cmi: undefined, itemscores: undefined });
+        expect(api.LMSGetValue('cmi.suspend_data')).toBe('');
+    });
+
+    // Two viewers open on one attempt each leave their own payload behind, and neither
+    // knows what the other recorded. The results the server holds are the complete ones:
+    // what the package restores from the payload on load is not an answer.
+    it('keeps a held result the package restores differently until the learner answers on the page', () => {
+        const xhr = makeXhr(200);
+        const tracker = createScormApi(config(xhr));
+        tracker.api.LMSInitialize('');
+        // On load the package restores ide-b as unanswered: the payload comes from a
+        // viewer that never saw it answered.
+        tracker.api.LMSSetValue('cmi.suspend_data', 'exe12/1|ide-a;7;1;1;80;50;0;100|ide-b;7;0;1;0;50;0;100');
+        tracker.noteInteraction(document.getElementById('a'));
+        tracker.api.LMSSetValue('cmi.suspend_data', 'exe12/1|ide-a;7;1;1;100;50;0;100|ide-b;7;0;1;0;50;0;100');
+        tracker.api.LMSSetValue('cmi.core.score.raw', '50');
+        scheduled();
+        expect(lastBody(xhr).itemscores).toEqual({
+            'ide-a': { scorepct: 100, weighted: 50, title: '' },
+            'ide-b': { scorepct: 40, weighted: 50, title: '' },
+        });
+        expect(lastBody(xhr).answered).toEqual(['ide-a']);
+        // Answering it on this page is an answer like any other.
+        tracker.api.LMSSetValue('cmi.suspend_data', 'exe12/1|ide-a;7;1;1;100;50;0;100|ide-b;7;1;1;70;50;0;100');
+        scheduled();
+        expect(lastBody(xhr).itemscores['ide-b'].scorepct).toBe(70);
+        expect(lastBody(xhr).answered.sort()).toEqual(['ide-a', 'ide-b']);
+    });
+
+    // Every commit names all the iDevices answered in the viewer. The time of each
+    // answer lets the server keep a later one recorded by another viewer.
+    it('says when each answered iDevice got its result', () => {
+        const xhr = makeXhr(200);
+        let clock = 1000;
+        const tracker = createScormApi({ ...config(xhr), now: () => clock });
+        tracker.api.LMSInitialize('');
+        tracker.noteInteraction(document.getElementById('a'));
+        clock = 5000;
+        tracker.api.LMSSetValue('cmi.suspend_data', 'exe12/1|ide-a;7;1;1;100;50;0;100|ide-b;7;1;1;40;50;0;100');
+        tracker.api.LMSSetValue('cmi.core.score.raw', '70');
+        clock = 9000;
+        scheduled();
+        expect(lastBody(xhr).answeredat).toEqual({ 'ide-a': 5000 });
+    });
+
+    // The state a commit leaves behind belongs to the package the viewer runs, which
+    // can have been replaced since the page was loaded.
+    it('names the package the viewer runs in every commit', () => {
+        const xhr = makeXhr(200);
+        const tracker = createScormApi({ ...config(xhr), package: 'abc123' });
+        tracker.api.LMSInitialize('');
+        tracker.noteInteraction(document.getElementById('a'));
+        tracker.api.LMSSetValue('cmi.core.score.raw', '70');
+        scheduled();
+        expect(lastBody(xhr).package).toBe('abc123');
+    });
+
+    // A package exported by an older eXeLearning writes the legacy payload, which names
+    // page-local slots. The stored results say which iDevice owns each restored entry, so
+    // an entry earned on another page is not credited to whatever sits in its slot here.
+    it('does not credit a restored legacy entry to the iDevice occupying its slot on this page', () => {
+        const xhr = makeXhr(200);
+        const tracker = createScormApi({
+            ...config(xhr),
+            cmi: { 'cmi.suspend_data': '1. "Quiz A"; score: 80%; weighted: 100%', 'cmi.core.lesson_status': 'incomplete' },
+            itemscores: { 'ide-page1': { scorepct: 80, weighted: 100, title: 'Quiz A' } },
+        });
+        // The visit reopens page 2, whose only iDevice also sits in slot 1.
+        document.body.innerHTML = '<div class="idevice_node" id="ide-page2"><button id="b">Check</button></div>';
+        tracker.api.LMSInitialize('');
+        tracker.noteInteraction(document.getElementById('b'));
+        // The old runtime rewrites its whole map: page 1's entry, then this page's answer.
+        tracker.api.LMSSetValue('cmi.suspend_data', '1. "Quiz A"; score: 80%; weighted: 100%');
+        tracker.api.LMSSetValue('cmi.suspend_data', '1. "Quiz B"; score: 60%; weighted: 100%');
+        tracker.api.LMSSetValue('cmi.core.score.raw', '70');
+        scheduled();
+        expect(lastBody(xhr).itemscores).toEqual({
+            'ide-page1': { scorepct: 80, weighted: 100, title: 'Quiz A' },
+            'ide-page2': { scorepct: 60, weighted: 100, title: 'Quiz B' },
+        });
+        expect(lastBody(xhr).answered).toEqual(['ide-page2']);
+    });
+});
+
+// The package has its own menu, so the learner moves between its pages inside the
+// iframe. The tracker tells the server which page that is; the next visit reopens it.
+describe('createScormApi: remembering the package page the learner is on', () => {
+    const BASE = 'https://example.test/pluginfile.php/7/mod_exelearning/content/3/';
+    // What track.php answers once it stored the position.
+    const STORED = '{"ok":true,"noop":true,"location":"stored"}';
+    function config(xhr, overrides = {}) {
+        return {
+            cmid: 42,
+            trackurl: 'https://example.test/track.php',
+            session: 'tok',
+            sesskey: 'SK',
+            bindUnload: false,
+            xhrFactory: () => xhr,
+            contentbase: BASE,
+            location: 'index.html',
+            ...overrides,
+        };
+    }
+
+    it('reports the page the learner navigates to, relative to the package', () => {
+        const xhr = makeXhr(200, { body: STORED });
+        const tracker = createScormApi(config(xhr));
+        tracker.reportLocation(BASE + 'html/unit-2.html?exe-teacher=1#top');
+        expect(xhr.calls).toEqual([{ method: 'POST', url: 'https://example.test/track.php', async: true }]);
+        expect(JSON.parse(xhr.lastPayload)).toEqual({ id: 42, sesskey: 'SK', cmi: {}, location: 'html/unit-2.html' });
+    });
+
+    it('does not report the page the visit opened on, nor the same page twice', () => {
+        const xhr = makeXhr(200, { body: STORED });
+        const tracker = createScormApi(config(xhr, { location: 'html/unit-2.html' }));
+        tracker.reportLocation(BASE + 'html/unit-2.html');
+        expect(xhr.calls).toHaveLength(0);
+        tracker.reportLocation(BASE + 'html/unit-3.html');
+        tracker.reportLocation(BASE + 'html/unit-3.html#section');
+        expect(xhr.calls).toHaveLength(1);
+    });
+
+    // The visit can open on a page other than the one the server remembers: a link to
+    // an iDevice opens the front page. `location` is the remembered page, so the page
+    // the visit opens on is reported like any other.
+    it('reports the page the visit opens on when the server remembers another', () => {
+        const xhr = makeXhr(200, { body: STORED });
+        const tracker = createScormApi(config(xhr, { location: 'html/unit-5.html' }));
+        tracker.reportLocation(BASE + 'index.html');
+        expect(JSON.parse(xhr.lastPayload).location).toBe('index.html');
+    });
+
+    it('sends again a position the server did not take, while the learner stays on that page', () => {
+        const xhr = makeXhr(503);
+        let retry = null;
+        const tracker = createScormApi(config(xhr, { setTimeout: (fn) => { retry = fn; return 1; } }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        expect(xhr.calls).toHaveLength(1);
+        expect(retry).toBeTypeOf('function');
+        // The connection is back.
+        xhr.status = 200;
+        xhr.responseText = STORED;
+        const again = retry;
+        retry = null;
+        again();
+        expect(xhr.calls).toHaveLength(2);
+        expect(JSON.parse(xhr.lastPayload).location).toBe('html/unit-4.html');
+        expect(retry).toBeNull();
+    });
+
+    it('does not send an old position again once the learner has moved on', () => {
+        const xhr = makeXhr(503);
+        let retry = null;
+        const tracker = createScormApi(config(xhr, { setTimeout: (fn) => { retry = fn; return 1; } }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        const stale = retry;
+        xhr.status = 200;
+        xhr.responseText = STORED;
+        tracker.reportLocation(BASE + 'html/unit-5.html');
+        expect(xhr.calls).toHaveLength(2);
+        stale();
+        expect(xhr.calls).toHaveLength(2);
+    });
+
+    it('sends a position that never reached the server again', () => {
+        const xhr = makeXhr(200, { fireLoad: false, body: STORED });
+        let retry = null;
+        const tracker = createScormApi(config(xhr, { setTimeout: (fn) => { retry = fn; return 1; } }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        xhr.onerror();
+        expect(retry).toBeTypeOf('function');
+    });
+
+    it('reads the package root as its front page and decodes page names', () => {
+        const xhr = makeXhr(200, { body: STORED });
+        const tracker = createScormApi(config(xhr, { location: 'html/unit-2.html' }));
+        tracker.reportLocation(BASE);
+        expect(JSON.parse(xhr.lastPayload).location).toBe('index.html');
+        tracker.reportLocation(BASE + 'html/p%C3%A1gina%202.html');
+        expect(JSON.parse(xhr.lastPayload).location).toBe('html/página 2.html');
+    });
+
+    it('ignores anything outside the package, and stays silent without a package base', () => {
+        const xhr = makeXhr(200, { body: STORED });
+        const tracker = createScormApi(config(xhr));
+        tracker.reportLocation('https://elsewhere.test/page.html');
+        tracker.reportLocation('about:blank');
+        tracker.reportLocation(BASE + 'html/%E0%A4%A.html');
+        createScormApi(config(xhr, { contentbase: undefined })).reportLocation(BASE + 'html/unit-2.html');
+        expect(xhr.calls).toHaveLength(0);
+    });
+
+    it('follows the viewer iframe as the learner moves through the package', () => {
+        const xhr = makeXhr(200, { body: STORED });
+        createScormApi(config(xhr));
+        document.body.innerHTML = '<iframe id="exelearningobject"></iframe><iframe id="other"></iframe>';
+        const frame = document.getElementById('exelearningobject');
+        Object.defineProperty(frame, 'contentWindow', {
+            value: { location: { href: BASE + 'html/unit-2.html' } },
+        });
+        document.getElementById('other').dispatchEvent(new Event('load'));
+        expect(xhr.calls).toHaveLength(0);
+        frame.dispatchEvent(new Event('load'));
+        expect(JSON.parse(xhr.lastPayload).location).toBe('html/unit-2.html');
+    });
+
+    it('stops following the iframe once destroyed', () => {
+        const xhr = makeXhr(200, { body: STORED });
+        const { destroy } = createScormApi(config(xhr));
+        document.body.innerHTML = '<iframe id="exelearningobject"></iframe>';
+        const frame = document.getElementById('exelearningobject');
+        Object.defineProperty(frame, 'contentWindow', {
+            value: { location: { href: BASE + 'html/unit-2.html' } },
+        });
+        destroy();
+        frame.dispatchEvent(new Event('load'));
+        expect(xhr.calls).toHaveLength(0);
+    });
+    // track.php is a Moodle AJAX script: a failed request (an expired session, a lock
+    // held too long) comes back with HTTP 200 and the error in the body.
+    it.each([
+        ['a Moodle error', '{"error":"Your session has most likely timed out","errorcode":"sessionerroruser"}'],
+        ['an empty body', ''],
+        ['a page that is not JSON', '<html>Log in</html>'],
+        ['an answer that says nothing of the position', '{"ok":true,"noop":true}'],
+    ])('sends again a position answered with %s', (label, body) => {
+        let retry = null;
+        const tracker = createScormApi(config(makeXhr(200, { body }), { setTimeout: (fn) => { retry = fn; return 1; } }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        expect(retry).toBeTypeOf('function');
+    });
+
+    // Not a page of the package, or a preview: no retry changes the answer.
+    it.each(['stored', 'invalid', 'ignored'])('does not send again a position the server answered as %s', (location) => {
+        let retry = null;
+        const xhr = makeXhr(200, { body: JSON.stringify({ ok: true, noop: true, location }) });
+        const tracker = createScormApi(config(xhr, { setTimeout: (fn) => { retry = fn; return 1; } }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        expect(xhr.calls).toHaveLength(1);
+        expect(retry).toBeNull();
+    });
+
+    // Two requests in flight can reach the server in either order. One at a time, an
+    // older position can never be stored after a newer one.
+    it('sends one position at a time, and the latest once the earlier is answered', () => {
+        const xhrs = [];
+        const tracker = createScormApi(config(null, {
+            xhrFactory: () => { const x = makeXhr(200, { fireLoad: false, body: STORED }); xhrs.push(x); return x; },
+        }));
+        tracker.reportLocation(BASE + 'html/unit-4.html');
+        tracker.reportLocation(BASE + 'html/unit-5.html');
+        tracker.reportLocation(BASE + 'html/unit-6.html');
+        expect(xhrs).toHaveLength(1);
+        xhrs[0].onload();
+        expect(xhrs).toHaveLength(2);
+        expect(JSON.parse(xhrs[1].lastPayload).location).toBe('html/unit-6.html');
+        xhrs[1].onload();
+        expect(xhrs).toHaveLength(2);
+    });
+
+    it('sends no position, not even one due again, once destroyed', () => {
+        const xhrs = [];
+        let retry = null;
+        const { reportLocation, destroy } = createScormApi(config(null, {
+            xhrFactory: () => { const x = makeXhr(503, { fireLoad: false }); xhrs.push(x); return x; },
+            setTimeout: (fn) => { retry = fn; return 1; },
+            clearTimeout: () => { retry = null; },
+        }));
+        reportLocation(BASE + 'html/unit-4.html');
+        xhrs[0].onload();
+        const due = retry;
+        reportLocation(BASE + 'html/unit-5.html');
+        destroy();
+        xhrs[1].onload();                               // its answer comes after the viewer went
+        expect(retry).toBeNull();
+        due();
+        reportLocation(BASE + 'html/unit-6.html');
+        expect(xhrs).toHaveLength(2);
+    });
+});
+

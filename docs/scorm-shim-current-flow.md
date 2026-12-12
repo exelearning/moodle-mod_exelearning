@@ -21,7 +21,9 @@ The iframe keeps the permissions documented in [TRACKING](TRACKING.md).
 ## Browser to gradebook
 
 1. `view.php` creates the API from `js/scorm_tracker.js` before loading the iframe.
-   Its session token groups all commits of this viewer load into one attempt.
+   Its session token groups all commits of this viewer load into one attempt. When
+   the learner's latest attempt is unfinished, the viewer reuses its token and starts
+   the API with the state that attempt left behind (DEC-193-01).
 2. `LMSSetValue` buffers CMI fields. On `cmi.suspend_data`, the tracker captures
    per-iDevice scores by stable objectid while the scoring page is available.
 3. Versioned `exe12/1` records carry their objectids directly. Legacy records use
@@ -47,9 +49,13 @@ The iframe keeps the permissions documented in [TRACKING](TRACKING.md).
 ## Boundaries
 
 Iframe navigation retains the parent API's suspend data and accumulated scores.
-Reloading the entire Moodle viewer starts a fresh session token and CMI buffer;
-there is no persistent suspend-data hydration across viewer reloads. Attempts and
-published grades already stored in Moodle remain intact.
+Reloading the entire Moodle viewer rebuilds the API. While the learner's latest
+attempt is unfinished, the viewer hydrates it with that attempt's session token,
+`cmi.suspend_data`, `cmi.core.lesson_status` and results by objectid, and opens the
+iframe on the package page they left (DEC-193-01; see [TRACKING](TRACKING.md)).
+Otherwise it starts a fresh session token and CMI buffer. Only results are restored:
+an iDevice does not redraw the answers given earlier. Attempts and published grades
+already stored in Moodle remain intact.
 
 The plugin overall uses the **reported** item map. It does not publish a zero for
 an untouched iDevice or derive a package-wide denominator from browser statements.

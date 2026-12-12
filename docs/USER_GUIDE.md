@@ -73,8 +73,8 @@ creates the gradebook columns for every gradable iDevice it detects.
     overall item is kept only for pass-grade completion. **This is the default.**
   - *Overall only* — a single aggregated column, like SCORM.
 - **Attempts allowed** — the maximum number of attempts per student. Set to `0`
-  for unlimited (the default). One attempt corresponds to one page-load session
-  of the activity.
+  for unlimited (the default). A student who leaves an attempt unfinished
+  continues it on their next visit, so coming back does not use up another attempt.
 - **Students may review attempts** — whether students see a summary of their
   own previous attempts on the activity page:
   - *Always* (default)
@@ -151,6 +151,29 @@ Every time a student works through the activity, their results are stored as an
 decides which value is sent to the gradebook column: the highest, the average,
 the first, the last (most recent), or the lowest attempt. You can cap how many
 attempts a student is allowed with **Attempts allowed**.
+
+### Picking up where the student left off
+
+When a student returns to the activity it opens on the page of the content they
+were on. If their last attempt is unfinished (they have not answered every
+gradable iDevice yet, or the content has not reported a final result), the visit
+**continues that attempt**: the results they already obtained are kept and count
+towards the same attempt. A notice says which attempt they are continuing.
+
+The content shows its activities unanswered again, because iDevices do not redraw
+earlier answers. Only the results are kept, so a student does not need to repeat
+what they already did, and repeating it replaces that result within the same
+attempt.
+
+While they have attempts left, the notice offers **Start a new attempt**, which
+leaves the unfinished attempt as it is and begins another one with their next
+answer. An attempt that is finished is never continued: the next visit starts a
+new one.
+
+If you replace or edit the content while students have unfinished attempts, those
+attempts are not continued either: their results stay, and each student's next
+visit starts a new attempt on the new content. Keep that in mind if **Attempts
+allowed** is limited.
 
 ### SCORM-style completion ("pass to complete")
 
@@ -333,6 +356,11 @@ all attempts, not the most recent.
 **Students cannot see their previous attempts.**
 Check **Students may review attempts**. *Never* hides past attempts; *After the
 activity is complete* only shows them once the student has completed/passed.
+
+**A student wants to start over instead of continuing.**
+They can use **Start a new attempt** in the notice shown at the top of the
+activity, as long as they have attempts left. You can also delete the unfinished
+attempt from the attempts report.
 
 **I deleted an attempt by mistake.**
 Deletion is permanent and the grade is recalculated immediately from the

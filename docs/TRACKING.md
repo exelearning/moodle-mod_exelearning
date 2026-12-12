@@ -68,10 +68,12 @@ persists**: `ingest()` returns before any gradebook write
 
 ## Attempt model (DEC-0-07)
 
-- **One attempt per page load.** The shim mints a random `session` token
-  (`random_string(20)`, `view.php:531`) and stamps every auto-commit of that page
-  view with it. `resolve_attempt_number()` reuses the attempt for a known token,
-  else allocates `MAX(attempt)+1` (`classes/local/attempts.php:182-206`).
+- **One attempt per session token.** The shim stamps every auto-commit of a page
+  view with a `session` token. `resolve_attempt_number()` reuses the attempt for a
+  known token, else allocates `MAX(attempt)+1` (`classes/local/attempts.php:182-206`).
+  `view.php` mints a new token (`random_string(20)`) unless the visit continues the
+  learner's unfinished attempt, in which case it hands that attempt's token back
+  (see [Resuming](#resuming-dec-193-01)).
 - **An attempt starts when the learner answers.** The package's runtime seeds every
   gradable iDevice with a score of 0 as soon as a page loads, which is byte-identical
   to a real answer worth 0. The tracker therefore sends nothing until a score is
@@ -117,6 +119,119 @@ persists**: `ingest()` returns before any gradebook write
   `error => 'maxattemptsreached'` (`track.php` ingest at `classes/local/track.php:148-163`)
   and the endpoint replies **HTTP 409** (`track.php:70-72`) — a conflict, not a 500.
   The web service surfaces the same condition as a warning (`save_track.php:140-147`).
+
+## Resuming (DEC-193-01)
+
+`exelearning_resume` holds one row per learner and activity
+(`classes/local/resume.php`). It keeps two independent things, both for learners
+with `mod/exelearning:savetrack` in grading mode; a preview and the guest account
+never read or write it.
+
+- **The package page.** The tracker reports the iframe's package-relative path on
+  every iframe `load` (`reportLocation()` in `js/scorm_tracker.js`); `track.php`
+  stores it only when it names one of the package's own pages (`index.html` or a
+  page under `html/`) that exists at the current revision. That keeps out a
+  traversal, an absolute URL and any other HTML file of the package (an attached
+  resource, an iDevice template), which would reopen without the package menu. The
+  next visit opens the iframe on that page, also when the activity is not graded. A gradebook
+  deep link (`idevice` parameter) still lands on the front page, and a page removed
+  by a package update falls back to it. The tracker is told the page the server
+  remembers, so it reports the page a visit opens on when that is another one, and it
+  sends a position the server did not take again while the learner stays on the page.
+- **The unfinished attempt.** Inside the ingest lock, `track::ingest()` saves what
+  the attempt left behind: the last `cmi.suspend_data` and the attempt's results by
+  objectid. `resume::open_attempt()` offers them to the next visit while the attempt
+  is the learner's latest, is **not finished**, and the activity still serves the
+  package the state was produced on. The package is named by the content hash of its
+  stored file, not by the activity's revision, which also moves when the settings are
+  saved again or the runtime is refreshed with the same package. An attempt is finished when its
+  status is final (`passed`, `failed`, `completed`) **and** every non-deleted
+  gradable iDevice has a row in it. Both are needed because the package decides its
+  status from the pages opened so far, so a multi-page package reports a final
+  status after its first page. A finished attempt is never reopened, so a completed
+  result cannot be lowered by a later visit. Finishing is recorded by the commit
+  that finishes the attempt, which drops the package's state: it is not worked out
+  again on a later visit, when the teacher may have added a gradable iDevice.
+
+A visit that continues an attempt gets its session token, so commits land on the
+same attempt and are not charged against `maxattempt`. The tracker starts with the
+stored `cmi.suspend_data` and `cmi.core.lesson_status` in its buffer, which is what
+the package runtime reads in `LMSInitialize` to restore its own results, and with
+the stored results banked by objectid: they travel in the next commit (the overall
+is recomputed from the full map) and act as seeds, so a restored iDevice counts as
+answered again only when its score changes. The map is also what makes a legacy
+payload safe to hand back: it names page-local slots, and the map says which iDevice
+owns each entry. An attempt whose results are not known by objectid is not resumed.
+Neither is one whose package was replaced or edited since: those slots may belong to
+other iDevices in the new package, so that visit starts a new attempt. Every commit
+names the package its viewer runs, and the state it leaves is stored under that name:
+a viewer left open while the package is replaced cannot make the attempt resumable
+on the new one.
+
+Sharing the token means two viewers can be open on the same attempt, each started
+with the results known when it loaded. `resume::with_held_scores()` therefore adds
+to every commit the results the attempt already holds: the commit's own value stands
+for an iDevice answered in its visit, the held one for any other. Without it the
+viewer that loaded first would drop from the overall score what the other recorded
+since. A viewer names every iDevice answered in it with each commit, so one left open
+sends its earlier answers again: each answer travels with the time it was given
+(`answeredat`, the browser's clock), and the held result stands when it is the later
+one. Neither viewer's `cmi.suspend_data` knows what the other recorded, so the
+payload stored can be behind the results. The tracker therefore ignores, for a
+result the server holds, whatever the package writes before the learner touches the
+page: that is the package restoring its payload, not an answer. A commit from a
+viewer left open on an earlier attempt does not replace the latest attempt's state. Storing the state is an extra: if it fails, the commit is
+recorded and graded as usual and a developer notice says why the attempt will not
+be continued.
+
+The learner sees a notice ("You are continuing attempt N") because the package draws
+its activities unanswered again: iDevices do not redraw earlier answers, only the
+results are kept. While attempts remain, the notice links to **Start a new
+attempt**, a sesskey-protected action that drops the stored state (the attempt and
+its results stay), remembers the attempt as given up, so a viewer still open on it
+cannot make it resumable again, and redirects to the clean viewer URL. The action itself refuses
+a learner with no attempts left, who could not start another.
+
+Deleting an attempt in the attempts report (`attempts::delete_attempt()`) does clean
+up here, under the learner's tracking lock: the state and the given-up marker of that
+attempt go (the number of a deleted attempt is given out again, and its next holder
+must not be taken for the attempt given up), the remembered page stays, and the
+attempt's session tokens are revoked (`revokedtokens`: the latest 20 are listed and
+every one is counted). A viewer still open on the deleted attempt would otherwise
+record it again, under a new number, with everything it holds; its commits are refused
+with `attemptdeleted` instead, and a fresh viewer starts a new attempt as usual. The
+token `view.php` issues ends with the number of tokens revoked for the learner so far,
+so the list rolling over does not make an old token valid again: a token that holds no
+attempt and was issued before a revocation no longer listed is refused too, and a
+reload gives its viewer a new one. Tokens without that number (viewers opened before
+it existed, web service clients) are checked against the list only. Giving up an
+attempt and every write to the row take the same lock, so the location and score
+requests never both create it. A commit that cannot take the lock within its wait
+records nothing and is answered `locktimeout` (HTTP 503 with `Retry-After`, or a
+`save_track` warning): the viewer keeps the commit and sends it again.
+The row is user data and follows the attempts through privacy export/deletion,
+backup/restore (without the revoked tokens, which name sessions of this site), course
+reset and instance deletion ([PRIVACY_BACKUP_FILES](PRIVACY_BACKUP_FILES.md)).
+
+The viewer reports the page in its own request, one at a time so an older page never
+arrives after a newer one. The answer says what became of it (`location`: `stored`,
+`invalid` when it is not a page of the package, `ignored` for a preview or the
+guest); anything else, including a Moodle error answered with HTTP 200, is sent again
+a few times while the learner stays on that page. The times of answers come from the
+learner's device, so none is taken as later than the server's own clock.
+
+Requests carry no order the server could check. Each iDevice result is kept by its
+`answeredat`, but the rest of a commit (the attempt's status, its CMI data, the
+resume state) is the last one processed. A commit processed after a newer one of the
+same viewer (an aborted request the server still ran, a save overtaken by the beacon
+sent on leaving) puts those back: measured, a passed attempt went back to
+`incomplete` with the older `cmi.suspend_data`, while its grade stayed at the newer
+results. A page report likewise. Making the server refuse an older commit needs a
+viewer id and a sequence number on every request, checked under the learner's lock;
+it is left for its own change.
+
+The `save_track` web service (mobile app) is unchanged: it keeps the session token
+its caller sends.
 
 ## Security model — threats and mitigations
 

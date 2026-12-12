@@ -46,6 +46,10 @@ class restore_exelearning_activity_structure_step extends restore_activity_struc
                 'exelearning_attempt',
                 '/activity/exelearning/attempts/attempt'
             );
+            $paths[] = new restore_path_element(
+                'exelearning_resume',
+                '/activity/exelearning/resumes/resume'
+            );
         }
 
         // Return the paths wrapped into standard activity structure.
@@ -149,6 +153,26 @@ class restore_exelearning_activity_structure_step extends restore_activity_struc
 
         $newitemid = $DB->insert_record('exelearning_attempt', $data);
         $this->set_mapping('exelearning_attempt', $oldid, $newitemid);
+    }
+
+    /**
+     * Processes one exelearning_resume element: where a learner left off (DEC-193-01).
+     *
+     * @param array|object $data
+     */
+    protected function process_exelearning_resume($data) {
+        global $DB;
+
+        $data = (object) $data;
+        $data->exelearningid = $this->get_new_parentid('exelearning');
+        // Same rule as the attempts: a row whose owner is not part of this restore is skipped.
+        $data->userid = $this->get_mappingid('user', $data->userid);
+        if (!$data->userid) {
+            return;
+        }
+        $data->timemodified = $this->apply_date_offset($data->timemodified);
+
+        $DB->insert_record('exelearning_resume', $data);
     }
 
     /**

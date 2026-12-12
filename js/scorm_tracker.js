@@ -379,15 +379,20 @@
      * @param {string} sesskey    Moodle session key, validated server-side.
      * @param {string[]} [answered] Objectids the learner answered during this visit;
      *          when undefined the key is omitted and every scored iDevice is recorded.
+     * @param {Object} [more] answeredat: objectid -> when that answer was given (ms);
+     *          package: the package the viewer runs. Each is omitted when undefined.
      * @returns {string} JSON payload.
      */
-    function buildPayload(cmid, session, cmi, itemscores, sesskey, answered) {
+    function buildPayload(cmid, session, cmi, itemscores, sesskey, answered, more) {
+        more = more || {};
         return JSON.stringify({
             id: cmid,
             session: session,
             cmi: cmi,
             itemscores: itemscores,
             answered: answered,
+            answeredat: more.answeredat,
+            package: more.package,
             sesskey: sesskey,
         });
     }
@@ -405,10 +410,18 @@
      *   - bindUnload: wire a beforeunload synchronous flush (default: true in a browser).
      *   - awaitInteraction: hold every commit until the learner has interacted with an
      *     iDevice (default: true; see noteInteraction()).
+     *   - cmi, itemscores: what the unfinished attempt this visit continues left behind
+     *     (DEC-193-01): its CMI values and its results by objectid. Absent when the visit
+     *     starts a new attempt.
+     *   - contentbase, location: URL the package is served from and the package page the
+     *     server remembers, for reportLocation(); without contentbase nothing is reported.
+     *   - package: the package the viewer runs, sent back with every commit.
+     *   - now(): the current time in milliseconds (default: Date.now).
      *
      * @param {Object} config
-     * @returns {{api: Object, destroy: Function, noteInteraction: Function}} api is window.API;
-     *          destroy clears the timer; noteInteraction records a learner interaction.
+     * @returns {{api: Object, destroy: Function, noteInteraction: Function, reportLocation: Function}}
+     *          api is window.API; destroy clears the timer; noteInteraction records a learner
+     *          interaction; reportLocation records the package page the learner is on.
      */
     function createScormApi(config) {
         config = config || {};
@@ -426,8 +439,17 @@
         };
         var bindUnload = config.bindUnload !== false;
         var awaitInteraction = config.awaitInteraction !== false;
+        var now = config.now || function () { return Date.now(); };
 
         var errCode = '0', cmi = {}, dirty = false, autoTimer = null;
+        // A visit that continues an unfinished attempt starts from the state that attempt
+        // left behind (DEC-193-01). To the package runtime this is the same as coming back
+        // to a page within one sitting: it reads cmi.suspend_data on LMSInitialize and
+        // restores its results. Nothing is dirty yet, so nothing is sent until the
+        // learner answers again.
+        for (var stored in (config.cmi || {})) {
+            if (config.cmi.hasOwnProperty(stored)) { cmi[stored] = String(config.cmi[stored]); }
+        }
         // Everything banked so far from cmi.suspend_data, keyed by objectid (both
         // payload formats converge on it; see captureItemScores).
         var prevSuspend = {};
@@ -454,6 +476,28 @@
         // iDevice's score when first captured, so a changed score counts too.
         var answered = {};
         var seeds = {};
+        // When each iDevice's result was last captured. Every commit names all the
+        // iDevices answered in this viewer, so one left open sends its earlier answers
+        // again: the time lets the server keep a later one from another viewer.
+        var answeredAt = {};
+        // The iDevices whose results came from the server (see below).
+        var heldIds = {};
+        // The results a continued attempt already holds, as the server stored them
+        // (DEC-193-01), banked exactly as if they had been captured earlier in this
+        // sitting. They travel in the next commit, because the server recomputes the
+        // overall from the full map; each is its iDevice's seed, so it counts as
+        // answered again only when its score changes; and they are the baseline a
+        // legacy payload needs to tell an entry earned on another page from an answer
+        // on this one (see captureItemScores).
+        for (var held in (config.itemscores || {})) {
+            if (config.itemscores.hasOwnProperty(held)) {
+                var banked = config.itemscores[held];
+                itemScores[held] = { scorepct: banked.scorepct, weighted: banked.weighted, title: banked.title };
+                prevSuspend[held] = itemScores[held];
+                seeds[held] = banked.scorepct;
+                heldIds[held] = true;
+            }
+        }
 
         // Record a learner interaction when it happened inside an iDevice. Navigation
         // and clicks elsewhere in the package do not answer anything.
@@ -522,8 +566,13 @@
             var snapshot = JSON.stringify(cmi);
             // Without interaction gating there is no attribution to report: omitting
             // answered keeps the server recording every scored iDevice.
-            var payload = buildPayload(cmid, session, cmi, itemScores, sesskey,
-                awaitInteraction ? answeredIds() : undefined);
+            var ids = awaitInteraction ? answeredIds() : undefined;
+            var times = ids && {};
+            (ids || []).forEach(function (oid) {
+                if (answeredAt[oid]) { times[oid] = answeredAt[oid]; }
+            });
+            var payload = buildPayload(cmid, session, cmi, itemScores, sesskey, ids,
+                { answeredat: times, package: config.package });
             try {
                 var xhr = xhrFactory();
                 // Synchronous in LMSFinish (student closes the tab); async otherwise.
@@ -561,16 +610,99 @@
         // On each suspend_data write, capture the just-scored iDevice by objectid while
         // the scoring page is still loaded in the iframe (DEC-5-01).
         function handleSuspend(value) {
+            var doc = getScoringDocument();
             var newParsed = parseSuspend(value);
-            var domMap = resolveObjectMap(getScoringDocument());
+            var domMap = resolveObjectMap(doc);
             var result = captureItemScores(newParsed, prevSuspend, domMap);
+            // Until the learner touches the page, the package only writes what it restores
+            // on load. For a result the server holds that is not an answer: two viewers on
+            // one attempt each leave their own payload behind, and neither payload knows
+            // what the other viewer recorded (DEC-193-01). The held result stands.
+            var restoring = awaitInteraction && !(interactedDoc && interactedDoc === doc);
             for (var oid in result.delta) {
-                if (result.delta.hasOwnProperty(oid)) {
+                if (result.delta.hasOwnProperty(oid) && !(restoring && heldIds[oid])) {
                     if (!seeds.hasOwnProperty(oid)) { seeds[oid] = result.delta[oid].scorepct; }
                     itemScores[oid] = result.delta[oid];
+                    answeredAt[oid] = now();
                 }
             }
             prevSuspend = result.prev;
+        }
+
+        // The package page the learner is on, relative to the package root. The package
+        // brings its own menu, so the only way to reopen the page the learner left is to
+        // remember it here (DEC-193-01).
+        var contentbase = config.contentbase;
+        // Set by destroy(): nothing more is sent, and answers still to come are ignored.
+        var destroyed = false;
+        var lastLocation = config.location || 'index.html';
+        // One position travels at a time, so an older one can never reach the server
+        // after a newer one; the newest waiting goes once the one in flight is answered.
+        // A position the server did not answer for is sent again, a few times, while the
+        // learner stays on that page: closing the tab there would reopen the page before.
+        var locationBusy = false, locationTries = 0, locationTimer = null;
+        function postLocation() {
+            if (destroyed || locationBusy) { return; }
+            var path = lastLocation;
+            locationBusy = true;
+            var done = function (answered) {
+                locationBusy = false;
+                if (destroyed) { return; }
+                if (path !== lastLocation) { postLocation(); return; }
+                if (!answered && locationTries > 0 && setTimeoutFn) {
+                    locationTries--;
+                    locationTimer = setTimeoutFn(function () {
+                        locationTimer = null;
+                        if (path === lastLocation) { postLocation(); }
+                    }, 5000);
+                }
+            };
+            try {
+                var xhr = xhrFactory();
+                xhr.open('POST', trackurl, true);
+                xhr.setRequestHeader('Content-Type', 'application/json');
+                xhr.onload = function () { done(locationAnswered(xhr)); };
+                xhr.onerror = function () { done(false); };
+                xhr.send(JSON.stringify({ id: cmid, sesskey: sesskey, cmi: {}, location: path }));
+            } catch (e) { done(false); }
+        }
+        // Whether the server answered for the position: it stored it, or no retry would
+        // change its answer (not a page of the package, a preview). Anything else may go
+        // through when sent again: track.php is a Moodle AJAX script, which reports a
+        // failure (an expired session, a lock held too long) with HTTP 200 and the error
+        // in the body.
+        function locationAnswered(xhr) {
+            if (xhr.status < 200 || xhr.status >= 300) { return false; }
+            try {
+                var answer = JSON.parse(xhr.responseText);
+                return !!answer && ['stored', 'invalid', 'ignored'].indexOf(answer.location) !== -1;
+            } catch (e) { return false; }
+        }
+        function reportLocation(href) {
+            if (!contentbase || typeof href !== 'string' || href.indexOf(contentbase) !== 0) { return; }
+            var path;
+            try {
+                path = decodeURIComponent(href.slice(contentbase.length).split(/[?#]/)[0]) || 'index.html';
+            } catch (e) { return; }
+            if (path === lastLocation) { return; }
+            lastLocation = path;
+            // The new page gets its own tries, and the old one's no longer matter.
+            locationTries = 3;
+            if (locationTimer && clearTimeoutFn) { clearTimeoutFn(locationTimer); }
+            locationTimer = null;
+            postLocation();
+        }
+        // load does not bubble, but a capturing listener on the document sees the iframe's:
+        // the iframe is written to the page after this script runs.
+        var onFrameLoad = null;
+        if (contentbase && typeof document !== 'undefined' && document.addEventListener) {
+            onFrameLoad = function (event) {
+                var frame = event.target;
+                if (!frame || frame.id !== 'exelearningobject') { return; }
+                // A page on another origin cannot be read, and is not a package page.
+                try { reportLocation(frame.contentWindow.location.href); } catch (e) { /* Not ours. */ }
+            };
+            document.addEventListener('load', onFrameLoad, true);
         }
 
         var api = {
@@ -607,8 +739,14 @@
             LMSGetDiagnostic:   function () { return ''; },
         };
 
+        // Stops what this tracker would do next. A request already travelling is left
+        // to arrive, and its answer is ignored.
         function destroy() {
+            destroyed = true;
             if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
+            if (locationTimer && clearTimeoutFn) { clearTimeoutFn(locationTimer); }
+            locationTimer = null;
+            if (onFrameLoad) { document.removeEventListener('load', onFrameLoad, true); }
         }
 
         // Persist when the tab is closed (synchronous).
@@ -619,7 +757,7 @@
             });
         }
 
-        return { api: api, destroy: destroy, noteInteraction: noteInteraction };
+        return { api: api, destroy: destroy, noteInteraction: noteInteraction, reportLocation: reportLocation };
     }
 
     var exp = {

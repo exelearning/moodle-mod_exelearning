@@ -72,7 +72,7 @@ class track {
      * @param \stdClass $cm        The course_module record (for completion).
      * @param int       $userid    The grading user.
      * @param array     $payload   Decoded payload: {cmi:{...}, session?:string, itemscores?:array,
-     *                             answered?:array}.
+     *                             answered?:array, answeredat?:array, package?:string}.
      * @param bool      $ispreview When true, acknowledge the score without grading (DEC-0-06).
      * @return array Result map: always has 'ok'. May add noop|mode|error|attempt|rawscore|status|peritem.
      */
@@ -171,6 +171,16 @@ class track {
         // The iDevices the learner answered during this visit, or null when the client
         // does not say (exelearning issue 2481, see answered_objectids()).
         $answered = self::answered_objectids($exe, $payload);
+        // When each of them got its result in the committing viewer (DEC-193-01).
+        foreach (self::answered_times($payload) as $objectid => $at) {
+            if (is_array($itemscores[$objectid] ?? null)) {
+                $itemscores[$objectid]['at'] = $at;
+            }
+        }
+        // The package that viewer runs. It can have been replaced since the page loaded,
+        // and what the commit leaves to continue the attempt belongs to that package.
+        $packagehash = (is_string($payload['package'] ?? null) && preg_match('/^[0-9a-f]{40}$/', $payload['package']))
+                ? $payload['package'] : resume::package_hash($exe);
 
         $grademethod = (int) ($exe->grademethod ?? attempts::GRADE_HIGHEST);
         $grademodel = (int) ($exe->grademodel ?? EXELEARNING_GRADEMODEL_PERITEM);
@@ -190,10 +200,20 @@ class track {
         // shim self-heals (it retries on a failed POST once MAX has moved), but the
         // save_track WS would surface the raw dml_write_exception to the mobile client.
         // The lock covers allocation, the maxattempt cap and every write/aggregation
-        // that reads back what was just written (this plan's reasoning).
-        $lockfactory = \core\lock\lock_config::get_lock_factory('mod_exelearning');
-        $lock = $lockfactory->get_lock('ingest_' . $exe->id . '_' . $userid, 5);
+        // that reads back what was just written (this plan's reasoning). Deleting or
+        // giving up an attempt, the remembered location and the migration of attempt
+        // history rely on it too, so a commit that cannot take it records nothing: the
+        // viewer keeps the commit and sends it again.
+        $lock = attempts::lock_user((int) $exe->id, $userid);
+        if (!$lock) {
+            return ['ok' => false, 'error' => 'locktimeout'];
+        }
         try {
+            // A viewer still open on an attempt a teacher deleted would record it again,
+            // under a new number, with everything it holds (attempts::delete_attempt()).
+            if (resume::session_revoked((int) $exe->id, $userid, $sessiontoken)) {
+                return ['ok' => false, 'error' => 'attemptdeleted'];
+            }
             // Resolve the attempt number (one per page load / session).
             $attempt = attempts::resolve_attempt_number($exe->id, $userid, $sessiontoken);
             // Whether this attempt already has rows, checked before any write for it:
@@ -234,6 +254,14 @@ class track {
                         'maxattempt' => $maxattempt,
                     ];
                 }
+            }
+
+            // A continued attempt can be open in two viewers at once (DEC-193-01): the
+            // results it already holds count too, not only those this commit brings.
+            // An attempt this commit starts holds none: the number of a deleted attempt
+            // is given out again, and what that one left behind is not this one's.
+            if ($attemptexisted) {
+                $itemscores = resume::with_held_scores($exe, $userid, $attempt, $itemscores, $answered, $packagehash);
             }
 
             // 1) Attempts + aggregated grade per iDevice (itemnumber > 0). When the
@@ -323,6 +351,28 @@ class track {
                 );
             }
 
+            // Keep what a later visit needs to continue this attempt (DEC-193-01). Inside
+            // the lock, so it always describes the commit just recorded. It is an extra:
+            // if it cannot be stored, the answer above is recorded all the same and the
+            // commit goes on to completion and its events.
+            try {
+                resume::save_state(
+                    $exe,
+                    $userid,
+                    $attempt,
+                    $overallstatus,
+                    is_string($suspend) ? $suspend : '',
+                    $itemscores,
+                    $packagehash
+                );
+            } catch (\Throwable $e) {
+                debugging(
+                    'mod_exelearning: the state of the attempt could not be stored, so a later visit will not '
+                        . 'continue it: ' . $e->getMessage(),
+                    DEBUG_DEVELOPER
+                );
+            }
+
             // Recalculate completion (completionpassgrade, SCORM style).
             $completion = new \completion_info($course);
             if ($completion->is_enabled($cm)) {
@@ -356,17 +406,12 @@ class track {
                 'peritem'  => $persaved,
             ];
         } finally {
-            // On a timeout get_lock() returns false and we proceed without the lock:
-            // degraded mode equals today's unprotected behaviour, so a wedged request
-            // never blocks a legitimate commit. The guard skips release() in that case.
-            if ($lock) {
-                $lock->release();
-            }
+            $lock->release();
         }
     }
 
     /** @var string[] Overall statuses that count as a terminal (finished) attempt. */
-    private const TERMINAL_STATUSES = ['passed', 'failed', 'completed'];
+    public const TERMINAL_STATUSES = ['passed', 'failed', 'completed'];
 
     /**
      * Triggers the once-per-attempt lifecycle events for a persisted tracking commit:
@@ -716,6 +761,28 @@ class track {
             }
         }
         return $set;
+    }
+
+    /**
+     * Reads from the payload when each answered iDevice got its result.
+     *
+     * A viewer names every iDevice answered in it with each commit, so one left open
+     * sends its earlier answers again. The time of each answer, on the browser's clock,
+     * lets a later one recorded by another viewer on the attempt stand (DEC-193-01).
+     * Client input: a malformed or oversized map says nothing.
+     *
+     * @param array $payload Decoded payload.
+     * @return array objectid => time in milliseconds.
+     */
+    private static function answered_times(array $payload): array {
+        $times = $payload['answeredat'] ?? null;
+        if (!is_array($times) || count($times) > self::MAX_CLIENT_ITEMS) {
+            return [];
+        }
+        // The learner's device keeps this clock: one running ahead must not make an
+        // answer later than any given after it, so none is later than the server's now.
+        $now = time() * 1000;
+        return array_map(static fn($at) => min((int) $at, $now), array_filter($times, 'is_numeric'));
     }
 
     /**

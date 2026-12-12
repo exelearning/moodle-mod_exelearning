@@ -88,4 +88,38 @@ final class tracking_endpoint_test extends advanced_testcase {
 
         $this->assertStringContainsString('mode=preview', $config['trackurl']);
     }
+
+    public function test_the_scorm_tracker_config_carries_what_a_resumed_visit_needs(): void {
+        $resume = [
+            'cmi'         => ['cmi.suspend_data' => 'exe12/1|a;7;1;1;80;50;0;100'],
+            'contentbase' => 'https://www.example.com/moodle/pluginfile.php/7/mod_exelearning/content/3/',
+            'location'    => 'html/page-2.html',
+        ];
+
+        $config = tracking_endpoint::scorm_config(42, 'grading', 'tok', $resume);
+
+        $this->assertSame($resume, array_intersect_key($config, $resume));
+        $this->assertSame('tok', $config['session']);
+        // A visit that resumes nothing gets none of them, and the tracker starts empty.
+        $this->assertSame([], array_intersect_key(tracking_endpoint::scorm_config(42, 'grading', 'tok'), $resume));
+    }
+
+    public function test_what_a_resumed_visit_supplies_cannot_replace_the_identity_of_the_request(): void {
+        $config = tracking_endpoint::scorm_config(42, 'grading', 'tok', ['sesskey' => 'forged', 'cmid' => 1]);
+
+        $this->assertSame(sesskey(), $config['sesskey']);
+        $this->assertSame(42, $config['cmid']);
+    }
+
+    /**
+     * The status tells the viewer whether to send a commit again: never after the
+     * attempt cap, always after a lock timeout, which recorded nothing.
+     */
+    public function test_the_answer_status_says_whether_to_send_again(): void {
+        $this->assertSame(200, tracking_endpoint::http_status(['ok' => true, 'attempt' => 1]));
+        $this->assertSame(200, tracking_endpoint::http_status(['ok' => true, 'noop' => true]));
+        $this->assertSame(200, tracking_endpoint::http_status(['ok' => false, 'error' => 'attemptdeleted']));
+        $this->assertSame(409, tracking_endpoint::http_status(['ok' => false, 'error' => 'maxattemptsreached']));
+        $this->assertSame(503, tracking_endpoint::http_status(['ok' => false, 'error' => 'locktimeout']));
+    }
 }
