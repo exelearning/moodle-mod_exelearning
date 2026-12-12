@@ -512,10 +512,10 @@ describe('createScormApi state machine', () => {
         expect(b.api.LMSCommit()).toBe('false');
     });
 
-    it('flushes synchronously when the page is left where no request can outlive it, and destroy() cancels a pending autocommit', () => {
+    it('flushes synchronously when the page is left where no request can outlive it, cancelling the autocommit', () => {
         const xhr = makeXhr(200);
         let timer = null;
-        const { api, destroy } = createScormApi({
+        const { api } = createScormApi({
             cmid: 1,
             trackurl: 'https://example.test/track.php',
             session: 'tok',
@@ -529,10 +529,9 @@ describe('createScormApi state machine', () => {
         });
         api.LMSSetValue('cmi.core.score.raw', '50');   // schedules an autocommit
         expect(typeof timer).toBe('function');
-        destroy();                                      // cancels the pending timer
-        expect(timer).toBeNull();
-        // Closing the tab must still flush the buffered (dirty) score synchronously.
+        // Closing the tab flushes the buffered (dirty) score synchronously at once.
         window.dispatchEvent(new window.Event('pagehide'));
+        expect(timer).toBeNull();
         expect(xhr.calls.some((c) => c.async === false)).toBe(true);
     });
 
@@ -769,6 +768,84 @@ describe('createScormApi state machine', () => {
         expect(body.itemscores).toEqual({ 'ide-aaa': { scorepct: 60, weighted: 30, title: 'Quiz' } });
     });
 
+
+    // UTF-8 counts what the browser counts: a body short in characters can still be
+    // too large to keep alive once its accented characters take two bytes each.
+    it('measures the body to keep alive in bytes, not characters', () => {
+        const xhr = makeXhr(200);
+        const kept = [];
+        const { api } = createScormApi(baseConfig({
+            bindUnload: true, xhrFactory: () => xhr, keepalive: (url, body) => { kept.push(body); },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '50');
+        api.LMSSetValue('cmi.core.lesson_location', 'é'.repeat(40 * 1024));
+        window.dispatchEvent(new window.Event('pagehide'));
+        expect(kept).toHaveLength(0);
+        expect(xhr.calls.some((c) => c.async === false)).toBe(true);
+        api.LMSCommit();
+    });
+
+    // The answer to a request kept alive is never read: a page restored from the
+    // back-forward cache and left again sends what may not have arrived, once per exit.
+    it('sends again on the next exit what the last one kept alive', () => {
+        const kept = [];
+        const { api } = createScormApi(baseConfig({
+            bindUnload: true, xhrFactory: () => makeXhr(200), keepalive: (url, body) => { kept.push(body); },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '50');
+        window.dispatchEvent(new window.Event('pagehide'));
+        window.dispatchEvent(new window.Event('pageshow'));
+        window.dispatchEvent(new window.Event('pagehide'));
+        expect(kept).toHaveLength(2);
+        expect(kept[1]).toBe(kept[0]);
+        api.LMSCommit();
+        window.dispatchEvent(new window.Event('pagehide'));
+        expect(kept).toHaveLength(2);
+    });
+
+    // A retry is due only while something is unrecorded: an explicit commit that is
+    // recorded before it fires leaves it nothing to send.
+    it('sends no retry once an explicit commit is recorded', () => {
+        let status = 500;
+        const xhrs = [];
+        const { api } = createScormApi(baseConfig({
+            xhrFactory: () => { const x = makeXhr(status); xhrs.push(x); return x; },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        scheduled();                                    // not recorded: a retry is due
+        expect(scheduled).toBeTypeOf('function');
+        status = 200;
+        expect(api.LMSCommit()).toBe('true');
+        const sent = xhrs.length;
+        scheduled?.();
+        expect(xhrs).toHaveLength(sent);
+    });
+
+    it('stops listening and sending once destroyed', () => {
+        const xhrs = [];
+        const kept = [];
+        let status = 200;
+        const { api, destroy } = createScormApi(baseConfig({
+            bindUnload: true,
+            xhrFactory: () => { const x = makeXhr(status, { fireLoad: false }); xhrs.push(x); return x; },
+            keepalive: (url, body) => { kept.push(body); },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        const fire = scheduled;
+        scheduled = null;
+        fire();                                         // travelling when the tracker goes
+        destroy();
+        status = 500;
+        xhrs[0].status = 500;
+        xhrs[0].onload();                               // its answer comes too late to act on
+        expect(scheduled).toBeNull();
+        window.dispatchEvent(new window.Event('pagehide'));
+        expect(kept).toHaveLength(0);
+        api.LMSSetValue('cmi.core.score.raw', '90');
+        expect(scheduled).toBeNull();
+        expect(api.LMSCommit()).toBe('false');
+        expect(xhrs).toHaveLength(1);
+    });
 });
 
 // exelearning/exelearning issue 2458: the package's own runtime seeds every gradable

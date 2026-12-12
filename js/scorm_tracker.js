@@ -430,7 +430,8 @@
      *
      * @param {Object} config
      * @returns {{api: Object, destroy: Function, noteInteraction: Function}} api is window.API;
-     *          destroy clears the timer; noteInteraction records a learner interaction.
+     *          destroy stops its timer, its pagehide listener and every later request;
+     *          noteInteraction records a learner interaction.
      */
     function createScormApi(config) {
         config = config || {};
@@ -463,6 +464,8 @@
         // The asynchronous commit still travelling, and how many times one the server
         // did not record is still to be sent again by itself.
         var inflight = null, retries = RETRIES;
+        // Set by destroy(): nothing more is sent, and answers still to come are ignored.
+        var destroyed = false;
         // Everything banked so far from cmi.suspend_data, keyed by objectid (both
         // payload formats converge on it; see captureItemScores).
         var prevSuspend = {};
@@ -592,6 +595,7 @@
         }
 
         function send(sync) {
+            if (destroyed) { return false; }
             // Before the attempt starts there is nothing to persist: report success and
             // keep the values buffered for the first real commit.
             if (!dirty || !started) { return true; }
@@ -617,10 +621,12 @@
                 // drop a grade write to the gradebook).
                 xhr.onload = function () {
                     inflight = null;
+                    if (destroyed) { return; }
                     if (!settle(recorded(xhr), sent)) { retry(); }
                 };
                 xhr.onerror = function () {
                     inflight = null;
+                    if (destroyed) { return; }
                     settle(false, sent);
                     retry();
                 };
@@ -633,7 +639,7 @@
         // Autocommit: after 500 ms with no new SetValue, persist.
         function schedule(delay) {
             if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
-            if (setTimeoutFn) {
+            if (setTimeoutFn && !destroyed) {
                 autoTimer = setTimeoutFn(function () { autoTimer = null; send(false); }, delay || 500);
             }
         }
@@ -719,9 +725,15 @@
             LMSGetDiagnostic:   function () { return ''; },
         };
 
+        // A commit still travelling is left to arrive: aborting it could lose what the
+        // server was about to record. Only what this tracker would do next is stopped.
         function destroy() {
+            destroyed = true;
             if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
             autoTimer = null;
+            if (bindUnload && typeof window !== 'undefined' && window.removeEventListener) {
+                window.removeEventListener('pagehide', flush);
+            }
         }
 
         // Persist when the page is left. pagehide, not beforeunload: it is the one every
