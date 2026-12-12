@@ -384,7 +384,9 @@ if (!$mainfile) {
     // One token groups all the commits of an attempt (DEC-0-07): a new one per page
     // load, or the stored one when this visit continues an unfinished attempt, so its
     // commits land on that attempt and are not charged as another one (DEC-193-01).
-    $sessiontoken = $openattempt ? $openattempt->sessiontoken : random_string(20);
+    $sessiontoken = $openattempt
+        ? $openattempt->sessiontoken
+        : \mod_exelearning\local\resume::issue_token((int) $exelearning->id, (int) $USER->id);
     $resumeconfig = [];
     if ($resumes) {
         $resumeconfig = [

@@ -1054,4 +1054,37 @@ final class resume_test extends advanced_testcase {
             $this->assertTrue($this->lock_is_free($activity));
         }
     }
+
+    /**
+     * A viewer left open on a deleted attempt stays refused however many attempts are
+     * deleted after it, though the server lists only the latest revoked tokens. A viewer
+     * whose attempt is still there goes on recording, and a new one starts an attempt.
+     * One opened before those deletions that never recorded anything is refused too:
+     * the server cannot tell it from a viewer of a deleted attempt, and a reload fixes it.
+     */
+    public function test_viewer_of_a_deleted_attempt_stays_refused_after_many_more_deletions(): void {
+        global $DB;
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $userid = (int) $student->id;
+        $issue = fn() => resume::issue_token((int) $instance->id, $userid);
+        $old = $issue();
+        $this->commit($activity, $old, [self::FIRST => 40], 'incomplete');
+        attempts::delete_attempt($instance, $userid, 1);
+        $live = $issue();
+        $idle = $issue();
+        $this->commit($activity, $live, [self::FIRST => 60], 'incomplete');
+
+        for ($i = 0; $i < 21; $i++) {
+            $this->commit($activity, $issue(), [self::FIRST => 10], 'incomplete');
+            attempts::delete_attempt($instance, $userid, 2);
+        }
+
+        $result = $this->commit($activity, $old, [self::FIRST => 40, self::SECOND => 70], 'incomplete');
+        $this->assertSame('attemptdeleted', $result['error']);
+        $this->assertSame(0, $DB->count_records('exelearning_attempt', ['sessiontoken' => $old]));
+        $this->assertSame('attemptdeleted', $this->commit($activity, $idle, [self::FIRST => 40], 'incomplete')['error']);
+        $this->assertSame(1, $this->commit($activity, $live, [self::FIRST => 80], 'incomplete')['attempt']);
+        $this->assertSame(2, $this->commit($activity, $issue(), [self::FIRST => 20], 'incomplete')['attempt']);
+    }
 }
