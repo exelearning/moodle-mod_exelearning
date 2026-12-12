@@ -258,3 +258,7 @@ The Vitest runner discovers the whole suite because some scripts load dynamicall
 Per-test coverage then selects tests for each mutation. Open
 `reports/mutation/mutation.html` to review survivors. Add assertions for observable
 changes and investigate timeouts separately. This is an opt-in check with no CI score gate.
+A mutant reported as a runtime error with `Cannot convert object to primitive value`
+made Vitest report an unhandled rejection, which the runner could not turn into text
+(seen with Stryker 10.1.1 and Vitest 5.1.2 on `editor_modal.js:549`): the mutant did
+not survive. Apply it by hand to confirm that the suite reports it.
