@@ -519,7 +519,9 @@ final class package_test extends advanced_testcase {
         $this->assertFalse($complete);
     }
 
-    /** An empty list authorises removal only after a complete scan. */
+    /**
+     * An empty list authorises removal only after a complete scan.
+     */
     public function test_scan_distinguishes_empty_results(): void {
         $this->resetAfterTest();
         $cases = [

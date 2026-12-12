@@ -1369,7 +1369,9 @@ final class lib_test extends advanced_testcase {
         $this->assertSame($names, $this->gradebook_column_names($instance));
     }
 
-    /** A duplicate gradebook item makes core return GRADE_UPDATE_MULTIPLE without throwing. */
+    /**
+     * A duplicate gradebook item makes core return GRADE_UPDATE_MULTIPLE without throwing.
+     */
     public function test_failed_grade_update_leaves_revision_unmarked(): void {
         global $DB;
         $this->preventResetByRollback();
