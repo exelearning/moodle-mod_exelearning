@@ -108,6 +108,7 @@ if (
         'userid'        => $deleteuser,
         'attempt'       => $deleteattempt,
     ]);
+    \mod_exelearning\local\resume::attempt_deleted((int) $exelearning->id, $deleteuser, $deleteattempt);
     exelearning_recalculate_user_grades($exelearning, $deleteuser);
     $transaction->allow_commit();
     \mod_exelearning\event\attempt_deleted::create([
