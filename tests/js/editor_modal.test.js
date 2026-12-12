@@ -10,6 +10,8 @@ const message = data => window.dispatchEvent(new MessageEvent('message', {source
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const notice = () => document.querySelector('#exeweb-editor-overlay [role="alert"]');
 const exported = requestId => ({type: 'EXPORT_FILE', requestId, bytes: new Uint8Array([1])});
+/** The failure notice the teacher reads, with what went wrong. */
+const failed = detail => `The package could not be saved: ${detail}`;
 /** Holds translations back until the returned function is called. */
 const holdStrings = () => {
     let release;
@@ -188,6 +190,10 @@ it('closes the editor and reloads the page once a save is stored', async () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(reload).toHaveBeenCalledTimes(1);
     expect(document.querySelector('#exeweb-editor-overlay')).toBeNull();
+    // The loader stays while the page reloads, and goes if the page is still there.
+    expect(document.querySelector('.exeweb-loading-modal.is-visible')).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(document.querySelector('.exeweb-loading-modal')).toBeNull();
 });
 
 it('takes an export error only for the request it answers, and once', async () => {
@@ -242,7 +248,7 @@ it('reports an editor export error without starting an upload', async () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(save.disabled).toBe(false);
     expect(document.querySelector('[role="alert"]').hidden).toBe(false);
-    expect(document.querySelector('[role="alert"]').textContent).toBe('Export rejected');
+    expect(document.querySelector('[role="alert"]').textContent).toBe(failed('Export rejected'));
 });
 
 // Behaviour the mutation run found untested (StrykerJS, amd/src/editor_modal.js save cycle).
@@ -327,7 +333,7 @@ it.each([
     const requestId = await start();
     message(exported(requestId));
     await flush();
-    expect(notice().textContent).toBe(text);
+    expect(notice().textContent).toBe(failed(text));
 });
 
 it('reports an export without its bytes, without uploading', async () => {
@@ -335,7 +341,7 @@ it('reports an export without its bytes, without uploading', async () => {
     message({type: 'EXPORT_FILE', requestId});
     await flush();
     expect(fetch).not.toHaveBeenCalled();
-    expect(notice().textContent).toBe('Missing export bytes');
+    expect(notice().textContent).toBe(failed('Missing export bytes'));
     expect(save.disabled).toBe(false);
 });
 
@@ -343,7 +349,7 @@ it('reports an export error that names no detail', async () => {
     const requestId = await start();
     message({type: 'REQUEST_EXPORT_ERROR', requestId});
     await flush();
-    expect(notice().textContent).toBe('Error');
+    expect(notice().textContent).toBe(failed('Error'));
     expect(save.disabled).toBe(false);
 });
 
@@ -453,5 +459,5 @@ it('starts a save only on the save shortcut, not on other editor messages', asyn
 it('tells the teacher the export timed out', async () => {
     await start();
     await vi.advanceTimersByTimeAsync(120000);
-    expect(notice().textContent).toBe('Export timed out');
+    expect(notice().textContent).toBe(failed('Export timed out'));
 });
