@@ -35,8 +35,11 @@ let iframe = null;
 let saveBtn = null;
 let loadingModal = null;
 let editorOrigin = '*';
-let exportRequestId = null;
+
 let isSaving = false;
+// Bumped by each change of the error box: a translation that resolves after a newer
+// change must not put back what it replaced.
+let errorVersion = 0;
 let hasUnsavedChanges = false;
 let session = null;
 let requestCounter = 0;
@@ -158,14 +161,15 @@ const refreshActivityIframe = (revision) => {
  * @returns {Promise<void>}
  */
 const setSaveLabel = async(key, fallback) => {
+    const element = saveBtn;
     if (!saveBtn) {
         return;
     }
     try {
         const text = await getString(key, key === 'closebuttontitle' ? 'core' : 'mod_exelearning');
-        saveBtn.innerHTML = '<i class="fa fa-graduation-cap mr-1" aria-hidden="true"></i> ' + text;
+        element.innerHTML = '<i class="fa fa-graduation-cap mr-1" aria-hidden="true"></i> ' + text;
     } catch {
-        saveBtn.innerHTML = '<i class="fa fa-graduation-cap mr-1" aria-hidden="true"></i> ' + fallback;
+        element.innerHTML = '<i class="fa fa-graduation-cap mr-1" aria-hidden="true"></i> ' + fallback;
     }
 };
 
@@ -178,6 +182,8 @@ const createLoadingModal = async() => {
     const modal = document.createElement('div');
     modal.className = 'exeweb-loading-modal';
     modal.id = 'exeweb-loading-modal';
+    // Announced: while it shows, the editor cannot be closed (see close()).
+    modal.setAttribute('role', 'status');
 
     let savingText = 'Saving...';
     let waitText = 'Please wait while the file is being saved.';
@@ -196,7 +202,7 @@ const createLoadingModal = async() => {
         </div>
     `;
 
-    document.body.appendChild(modal);
+
     return modal;
 };
 
@@ -207,7 +213,13 @@ const createLoadingModal = async() => {
  */
 const showLoadingModal = async() => {
     if (!loadingModal) {
-        loadingModal = await createLoadingModal();
+        const current = session;
+        const modal = await createLoadingModal();
+        if (session !== current) {
+            return;
+        }
+        loadingModal = modal;
+        document.body.appendChild(modal);
     }
     loadingModal.classList.add('is-visible');
 };
@@ -278,6 +290,7 @@ const postToEditor = (message, transfer) => {
  * @returns {Promise<void>}
  */
 const setSavingState = async(saving) => {
+    const current = session;
     isSaving = saving;
     if (!saveBtn) {
         return;
@@ -285,10 +298,12 @@ const setSavingState = async(saving) => {
     saveBtn.disabled = saving;
     if (saving) {
         await setSaveLabel('saving', 'Saving...');
-        await showLoadingModal();
+        if (session === current) {
+            await showLoadingModal();
+        }
     } else {
-        await setSaveLabel('savetomoodle', 'Save to Moodle');
         hideLoadingModal();
+        await setSaveLabel('savetomoodle', 'Save to Moodle');
     }
 };
 
@@ -299,6 +314,7 @@ const setSavingState = async(saving) => {
  * @returns {Promise<void>}
  */
 const uploadExportedFile = async(payload) => {
+    const current = session;
     const bytes = payload?.bytes;
     if (!bytes) {
         throw new Error('Missing export bytes');
@@ -314,8 +330,11 @@ const uploadExportedFile = async(payload) => {
     formData.append('cmid', String(session.cmid));
     formData.append('sesskey', session.sesskey);
 
+    // The caller holds current.uploading until this returns: fetch() resolves with the
+    // headers, before the body says what the server stored, and a close waits for it.
     const response = await fetch(session.saveUrl, {
         method: 'POST',
+        signal: current.controller.signal,
         body: formData,
         credentials: 'include',
     });
@@ -328,6 +347,9 @@ const uploadExportedFile = async(payload) => {
     } catch {
         result = null;
     }
+    if (session !== current) {
+        return;
+    }
     if (!response.ok || !result?.success) {
         throw new Error(result?.error || `HTTP ${response.status}`);
     }
@@ -338,6 +360,9 @@ const uploadExportedFile = async(payload) => {
 
     hasUnsavedChanges = false;
     await setSaveLabel('savedsuccess', 'Saved successfully');
+    if (session !== current) {
+        return;
+    }
     close(true);
 
     // Reload the activity page so the server-rendered blocks (detected gradable
@@ -358,20 +383,27 @@ const uploadExportedFile = async(payload) => {
  * @returns {Promise<void>}
  */
 const showSaveError = async(detail) => {
+    const element = errorBox;
+    const version = ++errorVersion;
     if (!errorBox) {
         return;
     }
     if (!detail) {
-        errorBox.hidden = true;
-        errorBox.textContent = '';
+        element.hidden = true;
+        element.textContent = '';
         return;
     }
+    let text = detail;
     try {
-        errorBox.textContent = await getString('editorsavefailed', 'mod_exelearning', detail);
+        text = await getString('editorsavefailed', 'mod_exelearning', detail);
     } catch {
-        errorBox.textContent = detail;
+        // Show the detail alone.
     }
-    errorBox.hidden = false;
+    // A newer message, or the clearing of a late export that is now uploading, wins.
+    if (version === errorVersion) {
+        element.textContent = text;
+        element.hidden = false;
+    }
 };
 
 /**
@@ -381,9 +413,13 @@ const showSaveError = async(detail) => {
  * @returns {Promise<void>}
  */
 const handleSaveFailure = async(error) => {
+    const current = session;
     Log.error('[editor_modal] Save failed:', error);
-    await setSavingState(false);
     await showSaveError(String(error?.message || error || 'Error'));
+    // A late export may have started its upload meanwhile: that keeps the save locked.
+    if (session === current && !current.uploading) {
+        await setSavingState(false);
+    }
 };
 
 /**
@@ -396,13 +432,24 @@ const requestExport = async() => {
         return;
     }
 
-    await showSaveError('');
+    const current = session;
+    // Lock and replace the request synchronously, before translations or a second save
+    // shortcut can run: an earlier export arriving meanwhile is no longer answerable.
+    current.requestId = nextRequestId('export');
+    showSaveError('');
     await setSavingState(true);
-    exportRequestId = nextRequestId('export');
+    if (session !== current) {
+        return;
+    }
+    current.timer = setTimeout(() => {
+        // The request stays answerable: a slow export that still arrives is uploaded,
+        // unless a new save request has replaced it.
+        handleSaveFailure(new Error('Export timed out'));
+    }, 120000);
 
     postToEditor({
         type: 'REQUEST_EXPORT',
-        requestId: exportRequestId,
+        requestId: current.requestId,
         data: {
             format: FIXED_EXPORT_FORMAT,
             filename: 'package.elpx',
@@ -468,20 +515,42 @@ const handleBridgeMessage = async(event) => {
             break;
 
         case 'EXPORT_FILE':
-            if (data.requestId === exportRequestId) {
-                try {
-                    await uploadExportedFile(data);
-                } catch (error) {
-                    await handleSaveFailure(error);
-                }
+        case 'REQUEST_EXPORT_ERROR': {
+            const current = session;
+            if (!current.requestId || data.requestId !== current.requestId) {
+                return;
             }
-            break;
-
-        case 'REQUEST_EXPORT_ERROR':
-            if (data.requestId === exportRequestId) {
+            // Consume before awaiting the POST so a duplicate cannot start a second upload.
+            clearTimeout(current.timer);
+            current.requestId = null;
+            if (data.type === 'REQUEST_EXPORT_ERROR') {
                 await handleSaveFailure(data.error);
+                return;
+            }
+            // The save is this export's from now on, before anything is awaited: a close
+            // by the teacher waits for it (see close()), and the notice of a timeout that
+            // is still being translated is not shown over it.
+            current.uploading = true;
+            showSaveError('');
+            let failure = null;
+            try {
+                if (!isSaving) {
+                    // The export outlived its timeout: lock the save again for the upload.
+                    await setSavingState(true);
+                }
+                if (session === current) {
+                    await uploadExportedFile(data);
+                }
+            } catch (error) {
+                failure = error;
+            } finally {
+                current.uploading = false;
+            }
+            if (failure && session === current) {
+                await handleSaveFailure(failure);
             }
             break;
+        }
 
         default:
             // Ctrl/Cmd+S inside the editor: moodle_exe_bridge.js forwards it as
@@ -515,9 +584,17 @@ export const close = async(skipConfirm) => {
     if (!overlay) {
         return;
     }
+    const current = session;
+    // Closing would abort an upload the server may already have stored, and the page
+    // would not reload to show it. A close by the teacher waits for the answer;
+    // close(true) is the teardown after it.
+    if (!skipConfirm && current.uploading) {
+        return;
+    }
     if (!skipConfirm) {
         const shouldCancel = await checkUnsavedChanges();
-        if (shouldCancel) {
+        // An upload may have started while the confirmation was being prepared.
+        if (shouldCancel || session !== current || current.uploading) {
             return;
         }
     }
@@ -530,7 +607,8 @@ export const close = async(skipConfirm) => {
     saveBtn = null;
     errorBox = null;
     session = null;
-    exportRequestId = null;
+    clearTimeout(current.timer);
+    current.controller.abort();
     isSaving = false;
     hasUnsavedChanges = false;
 
@@ -538,13 +616,12 @@ export const close = async(skipConfirm) => {
     window.removeEventListener('message', handleBridgeMessage);
     document.removeEventListener('keydown', handleKeydown);
 
-    if (wasShowingLoader) {
-        setTimeout(() => {
-            hideLoadingModal();
-            removeLoadingModal();
-        }, 1500);
+    if (wasShowingLoader && loadingModal) {
+        const previous = loadingModal;
+        loadingModal = null;
+        previous.removeAttribute('id');
+        setTimeout(() => previous.remove(), 1500);
     } else {
-        hideLoadingModal();
         removeLoadingModal();
     }
 };
@@ -569,6 +646,7 @@ export const open = async(cmid, editorUrl, activityName, packageUrl, saveUrl, se
 
     editorOrigin = getOrigin(editorUrl);
     session = {
+        controller: new AbortController(),
         cmid,
         editorUrl,
         packageUrl: packageUrl || '',
@@ -576,6 +654,7 @@ export const open = async(cmid, editorUrl, activityName, packageUrl, saveUrl, se
         sesskey,
     };
 
+    const current = session;
     overlay = document.createElement('div');
     overlay.id = 'exeweb-editor-overlay';
     overlay.className = 'exeweb-editor-overlay';
@@ -602,6 +681,9 @@ export const open = async(cmid, editorUrl, activityName, packageUrl, saveUrl, se
     saveBtn.id = 'exeweb-editor-save';
     saveBtn.disabled = true;
     await setSaveLabel('savetomoodle', 'Save to Moodle');
+    if (session !== current) {
+        return;
+    }
     saveBtn.addEventListener('click', requestExport);
 
     const closeBtn = document.createElement('button');
@@ -611,6 +693,9 @@ export const open = async(cmid, editorUrl, activityName, packageUrl, saveUrl, se
         closeBtn.textContent = await getString('closebuttontitle', 'core');
     } catch {
         closeBtn.textContent = 'Close';
+    }
+    if (session !== current) {
+        return;
     }
     closeBtn.addEventListener('click', () => close(false));
 
