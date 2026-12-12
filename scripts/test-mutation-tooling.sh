@@ -5,6 +5,9 @@
 #   - scripts/mutation-scope.sh against a scratch repository, for each kind of
 #     change and manual path the workflow can meet.
 # Run from the repository root: bash scripts/test-mutation-tooling.sh
+#
+# The cases write PHP and pass shell commands as text, so their $ is literal.
+# shellcheck disable=SC2016
 set -uo pipefail
 
 ROOT=$(pwd)
