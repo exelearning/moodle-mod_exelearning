@@ -119,6 +119,31 @@ final class content_domain_test extends advanced_testcase {
     }
 
     /**
+     * A request that waits too long for the lock creates no secret of its own, but
+     * still takes one another request has stored.
+     */
+    public function test_secret_is_not_created_without_the_lock(): void {
+        global $CFG, $DB;
+        require_once(__DIR__ . '/../fixtures/refusing_lock_factory.php');
+        $this->resetAfterTest();
+        unset_config('contentsecret', 'exelearning');
+        $CFG->lock_factory = \mod_exelearning\fixtures\refusing_lock_factory::class;
+
+        try {
+            content_domain::label(7);
+            $this->fail('A secret was created without the lock.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('locktimeout', $e->errorcode);
+        }
+        $this->assertFalse($DB->record_exists('config_plugins', ['plugin' => 'exelearning', 'name' => 'contentsecret']));
+
+        $stored = str_repeat('ef', 32);
+        $DB->insert_record('config_plugins', ['plugin' => 'exelearning', 'name' => 'contentsecret', 'value' => $stored]);
+        $expected = 'm' . substr(hash_hmac('sha256', "activity\n7\n" . content_domain::app_origin(), $stored), 0, 40);
+        $this->assertSame($expected, content_domain::label(7));
+    }
+
+    /**
      * The settings page refuses a value that is not a domain, or that is the Moodle host or a parent of it.
      */
     public function test_validation_error(): void {

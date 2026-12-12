@@ -132,6 +132,36 @@ describe('content relay', () => {
         expect(page.sendBeacon).toHaveBeenCalledTimes(1);
     });
 
+    it('gives a new commit its own tries once the earlier ones ran out', async () => {
+        const page = start({ ok: false });
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(page.fetch).toHaveBeenCalledTimes(4);
+        page.message(track({ flush: true, cmi: { 'cmi.core.score.raw': '90' } }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(page.fetch).toHaveBeenCalledTimes(5);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(page.fetch).toHaveBeenCalledTimes(6);
+    });
+
+    // Answered in another order, an older commit would put its scores back.
+    it('sends one save at a time, and then the newest one', async () => {
+        const page = start();
+        let answer;
+        page.fetch.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+        page.message(track({ flush: true }));
+        page.message(track({ flush: true, cmi: { 'cmi.core.score.raw': '85' } }));
+        page.message(track({ flush: true, cmi: { 'cmi.core.score.raw': '90' } }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(page.fetch).toHaveBeenCalledTimes(1);
+        answer({ ok: true, text: page.text });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(page.fetch).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(page.fetch.mock.calls[1][1].body).cmi['cmi.core.score.raw']).toBe('90');
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(page.fetch).toHaveBeenCalledTimes(2);
+    });
+
     // Browsers refuse a beacon over 64 KiB; Firefox and Safari still send a synchronous
     // request while the page is left.
     it('sends a body too large for a beacon synchronously on leaving the page', () => {

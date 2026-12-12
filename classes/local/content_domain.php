@@ -247,6 +247,11 @@ final class content_domain {
             $key = ['plugin' => 'exelearning', 'name' => 'contentsecret'];
             $secret = (string) $DB->get_field('config_plugins', 'value', $key);
             if ($secret === '') {
+                // Without the lock another request may be storing its own: this view
+                // fails rather than hand out labels and tokens that would not last.
+                if (!$lock) {
+                    throw new \moodle_exception('locktimeout');
+                }
                 $secret = bin2hex(random_bytes(32));
                 set_config('contentsecret', $secret, 'exelearning');
             }
@@ -307,8 +312,9 @@ final class content_domain {
      * as long as an idle Moodle session where that is longer. It is in every URL of the
      * package and cannot be renewed while the activity stays open, as the session is by
      * each save: one that ended with an idle session would cut off a learner still at
-     * work. What the user may see is checked again on every request, so it never
-     * outlives an unenrolment.
+     * work. What the user may see is checked again on every request that reaches
+     * Moodle; a file the browser has already cached stays readable there until it
+     * expires, which is never after the token does.
      *
      * @param int $contextid Module context id.
      * @param int $userid User the content is served to; 0 for a visitor who is not logged in.

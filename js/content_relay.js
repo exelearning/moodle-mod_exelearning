@@ -67,6 +67,8 @@
         var retries = RETRIES;
         // The request body not yet confirmed by the server, and the timer that sends it.
         var pending = null;
+        // Whether a save is waiting for its answer.
+        var saving = false;
         var timer = null;
         var ready = false;
         // When the Moodle session was last kept alive.
@@ -108,8 +110,11 @@
         function save() {
             timer = null;
             var body = pending;
-            // The same data may have been confirmed since this save was set.
-            if (!body) { return; }
+            // The same data may have been confirmed since this save was set. One save at
+            // a time: answered after a newer one, an older body would put its scores
+            // back. Whatever arrives meanwhile goes when this one is answered.
+            if (!body || saving) { return; }
+            saving = true;
             // Not kept alive: the browser refuses a kept-alive body over 64 KiB, and a
             // save cancelled by leaving the page is still pending for the beacon.
             post(body).then(function (response) {
@@ -125,7 +130,10 @@
                     }
                     return null;
                 });
-            }).catch(function () { retry(body); return null; });
+            }).catch(function () { retry(body); return null; }).then(function () {
+                saving = false;
+                if (pending && pending !== body && !timer) { save(); }
+            });
         }
 
         // After the last answer on a page nothing else writes, so nothing else would
@@ -167,6 +175,8 @@
             body.session = config.session;
             body.sesskey = config.sesskey;
             pending = JSON.stringify(body);
+            // A new commit gets its own tries, whatever the earlier ones used up.
+            retries = RETRIES;
             if (timer) { win.clearTimeout(timer); }
             if (data.flush === true) {
                 save();
