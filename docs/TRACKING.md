@@ -192,11 +192,25 @@ its results stay), remembers the attempt as given up, so a viewer still open on 
 cannot make it resumable again, and redirects to the clean viewer URL. The action itself refuses
 a learner with no attempts left, who could not start another.
 
-Deleting an attempt needs no cleanup here: the stored state is checked against
-`exelearning_attempt` every time it is read, and a commit that starts an attempt
-takes nothing from it (the number of a deleted attempt is given out again). The row is user data and follows the
-attempts through privacy export/deletion, backup/restore, course reset and instance
-deletion ([PRIVACY_BACKUP_FILES](PRIVACY_BACKUP_FILES.md)).
+Deleting an attempt in the attempts report (`attempts::delete_attempt()`) does clean
+up here, under the learner's tracking lock: the state and the given-up marker of that
+attempt go (the number of a deleted attempt is given out again, and its next holder
+must not be taken for the attempt given up), the remembered page stays, and the
+attempt's session tokens are revoked (`revokedtokens`, the latest 20). A viewer still
+open on the deleted attempt would otherwise record it again, under a new number, with
+everything it holds; its commits are refused with `attemptdeleted` instead, and a
+fresh viewer starts a new attempt as usual. Giving up an attempt and every write to
+the row take the same lock, so the location and score requests never both create it.
+The row is user data and follows the attempts through privacy export/deletion,
+backup/restore (without the revoked tokens, which name sessions of this site), course
+reset and instance deletion ([PRIVACY_BACKUP_FILES](PRIVACY_BACKUP_FILES.md)).
+
+The viewer reports the page in its own request, one at a time so an older page never
+arrives after a newer one. The answer says what became of it (`location`: `stored`,
+`invalid` when it is not a page of the package, `ignored` for a preview or the
+guest); anything else, including a Moodle error answered with HTTP 200, is sent again
+a few times while the learner stays on that page. The times of answers come from the
+learner's device, so none is taken as later than the server's own clock.
 
 The `save_track` web service (mobile app) is unchanged: it keeps the session token
 its caller sends.
