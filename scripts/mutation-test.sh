@@ -82,6 +82,8 @@ php "$MOODLE/admin/tool/phpunit/cli/util.php" --buildcomponentconfigs >/dev/null
 cp "$PLUGIN/phpunit.xml" "$PLUGIN/build/infection/phpunit.xml.orig"
 restore_config() {
     status=$?
+    # A second Ctrl-C must not cut the restore short.
+    trap '' INT TERM
     mv -f "$PLUGIN/build/infection/phpunit.xml.orig" "$PLUGIN/phpunit.xml"
     exit "$status"
 }
