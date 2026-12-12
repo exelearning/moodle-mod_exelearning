@@ -1174,8 +1174,13 @@ final class lib_test extends advanced_testcase {
 
         $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0, 'unusable' => 0,
             'incomplete' => 0], $delta);
-        $this->assertSame([0, 0], array_map('intval', $DB->get_fieldset_select('exelearning_grade_item', 'deleted',
-            'exelearningid = ? AND itemnumber IN (5, 6) ORDER BY itemnumber', [$instance->id])));
+        $deleted = $DB->get_fieldset_select(
+            'exelearning_grade_item',
+            'deleted',
+            'exelearningid = ? AND itemnumber IN (5, 6) ORDER BY itemnumber',
+            [$instance->id]
+        );
+        $this->assertSame([0, 0], array_map('intval', $deleted));
         $this->assertSame([1, 5, 6], array_keys($this->gradebook_column_names($instance)));
     }
 
