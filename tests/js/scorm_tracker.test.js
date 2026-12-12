@@ -623,6 +623,33 @@ describe('createScormApi state machine', () => {
         expect(api.LMSGetLastError()).toBe('0');
     });
 
+    // A request can stay unanswered for good (a proxy holding it, a network gone
+    // quiet). After the last answer on a page nothing else would send it again before
+    // the page is left, so it is given up on after a while, as one that failed. A
+    // synchronous request cannot have that limit: setting it throws in a page.
+    it('gives up on a commit that never answers and sends it again', () => {
+        const xhrs = [];
+        const { api } = createScormApi(baseConfig({
+            xhrFactory: () => { const x = makeXhr(200, { fireLoad: false }); xhrs.push(x); return x; },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        scheduled();                                    // travelling, never answered
+        expect(xhrs[0].timeout).toBe(30000);
+        xhrs[0].ontimeout();
+        expect(api.LMSGetLastError()).toBe('101');
+        expect(typeof scheduled).toBe('function');      // another try is due
+        scheduled();
+        expect(xhrs).toHaveLength(2);
+        expect(JSON.parse(xhrs[1].lastPayload).cmi['cmi.core.score.raw']).toBe('80');
+        xhrs[1].status = 200;
+        xhrs[1].onload();
+        expect(api.LMSGetLastError()).toBe('0');
+        api.LMSSetValue('cmi.core.score.raw', '90');
+        expect(api.LMSCommit()).toBe('true');           // synchronous
+        expect(xhrs).toHaveLength(3);
+        expect(xhrs[2].timeout).toBeUndefined();
+    });
+
     it('reports a commit that was not recorded as an error, and clears it when one is', () => {
         let body = '{"error":"Your session has timed out.","errorcode":"sessionexpired"}';
         const { api } = createScormApi(baseConfig({ xhrFactory: () => makeXhr(200, { body }) }));

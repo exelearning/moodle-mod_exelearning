@@ -41,9 +41,15 @@ The iframe keeps the permissions documented in [TRACKING](TRACKING.md).
    The last error goes back to 0 with a recorded commit and with each
    `LMSInitialize`, because the package's wrapper gives up on a page whose last
    error is not 0 right after initialising.
+   An asynchronous commit unanswered after 30 seconds is given up on as one that
+   failed (`xhr.timeout`, which fires `timeout` and not `error`); a synchronous
+   one cannot have that limit, since setting it throws in a page.
    Every commit carries the whole buffered state, so a commit still travelling
    is aborted when the next one leaves: arriving last, it would put older
-   scores back.
+   scores back. An aborted request fires neither `load` nor `error` (checked in
+   Playwright's Chromium, Firefox and WebKit builds), so its answer never
+   reaches the tracker. The server may still record it, after the newer one:
+   requests carry no order the server could check yet.
    When the Moodle page is left (`pagehide`) the host sends what is still
    buffered in a beacon (`navigator.sendBeacon()`), a request the browser
    finishes after the page is gone. Chromium refuses a synchronous request there

@@ -52,6 +52,10 @@
     // how long after the failure each time (ms).
     var RETRIES = 3;
     var RETRY_DELAY = 5000;
+    // How long an asynchronous commit may wait for its answer before it is taken as
+    // failed (ms): one that never answers would otherwise not be sent again before the
+    // page is left.
+    var REQUEST_TIMEOUT = 30000;
     // Bytes a request kept alive after the page is gone may carry. Browsers refuse more
     // than 64 KiB, counted over every such request still pending: a body over this limit
     // is not even tried, and one refused under it is sent synchronously instead.
@@ -624,12 +628,15 @@
                     if (destroyed) { return; }
                     if (!settle(recorded(xhr), sent)) { retry(); }
                 };
-                xhr.onerror = function () {
+                // A request given up on fires timeout, not error.
+                xhr.onerror = xhr.ontimeout = function () {
                     inflight = null;
                     if (destroyed) { return; }
                     settle(false, sent);
                     retry();
                 };
+                // Only here: a synchronous request in a page throws if given a limit.
+                xhr.timeout = REQUEST_TIMEOUT;
                 inflight = xhr;
                 xhr.send(body);
                 return true;
