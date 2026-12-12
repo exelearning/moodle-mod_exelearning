@@ -1149,7 +1149,8 @@ final class lib_test extends advanced_testcase {
     /**
      * An id that the identity rule would refuse today (here, a space and an accent)
      * but that already has a row keeps its column: the tracker sends that exact id
-     * and it still matches. Only new ids of that kind are refused.
+     * and it still matches. Only new ids of that kind are refused. Two such columns
+     * stay two: neither is taken for an id the other shares.
      */
     public function test_sync_keeps_a_column_registered_before_the_identity_rule(): void {
         global $DB;
@@ -1157,23 +1158,25 @@ final class lib_test extends advanced_testcase {
             'packagefilepath' => $this->make_titled_package([['idevice-ok', 'trueorfalse', 'Ok']]),
             'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
         ]);
-        $DB->insert_record('exelearning_grade_item', (object) [
-            'exelearningid' => $instance->id, 'itemnumber' => 5, 'objectid' => 'idevice ñ1',
-            'idevicetype' => 'form', 'name' => 'Legacy', 'grademax' => 100, 'grademin' => 0,
-            'deleted' => 0, 'timecreated' => time(), 'timemodified' => time(),
-        ]);
+        foreach (['idevice ñ1' => 5, 'idevice ñ2' => 6] as $objectid => $itemnumber) {
+            $DB->insert_record('exelearning_grade_item', (object) [
+                'exelearningid' => $instance->id, 'itemnumber' => $itemnumber, 'objectid' => $objectid,
+                'idevicetype' => 'form', 'name' => 'Legacy ' . $itemnumber, 'grademax' => 100, 'grademin' => 0,
+                'deleted' => 0, 'timecreated' => time(), 'timemodified' => time(),
+            ]);
+        }
 
         $delta = $this->resync_with_package($instance, [
             ['idevice-ok', 'trueorfalse', 'Ok'],
-            ['idevice ñ1', 'form', 'Legacy'],
+            ['idevice ñ1', 'form', 'Legacy 5'],
+            ['idevice ñ2', 'form', 'Legacy 6'],
         ]);
 
         $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0, 'unusable' => 0,
             'incomplete' => 0], $delta);
-        $this->assertSame(0, (int) $DB->get_field('exelearning_grade_item', 'deleted', [
-            'exelearningid' => $instance->id, 'itemnumber' => 5,
-        ]));
-        $this->assertSame([1, 5], array_keys($this->gradebook_column_names($instance)));
+        $this->assertSame([0, 0], array_map('intval', $DB->get_fieldset_select('exelearning_grade_item', 'deleted',
+            'exelearningid = ? AND itemnumber IN (5, 6) ORDER BY itemnumber', [$instance->id])));
+        $this->assertSame([1, 5, 6], array_keys($this->gradebook_column_names($instance)));
     }
 
     /**
