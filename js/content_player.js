@@ -55,13 +55,12 @@
 
         var tracker = win.exeScormTracker.createScormApi({
             transport: function (data, sync) {
-                post({
-                    action: 'track',
-                    cmi: data.cmi,
-                    itemscores: data.itemscores,
-                    answered: data.answered,
-                    flush: sync
-                });
+                // Every field of the commit goes: the Moodle page adds the identity.
+                var message = { action: 'track', flush: sync };
+                for (var key in data) {
+                    if (Object.prototype.hasOwnProperty.call(data, key)) { message[key] = data[key]; }
+                }
+                post(message);
                 return true;
             },
             // The Moodle page spaces the requests and sends what is left when it is

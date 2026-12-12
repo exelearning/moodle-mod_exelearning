@@ -137,7 +137,7 @@ final class content_endpoint {
         }
         return [
             'status' => 200,
-            'headers' => $headers,
+            'headers' => content_domain::headers($file->get_mimetype()),
             'file' => $file,
             // The browser may keep a file for as long as the URL it came from is valid.
             'lifetime' => min((int) ($CFG->filelifetime ?? DAYSECS), $claims['expires'] - $now),

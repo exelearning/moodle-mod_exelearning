@@ -38,12 +38,22 @@
 (function () {
     'use strict';
 
+    // Bytes a beacon may carry: browsers refuse more than 64 KiB, counted over every
+    // beacon still pending, so some room is left.
+    var BEACON_LIMIT = 60 * 1024;
+    // How many times a save the server did not record is sent again, and after how long.
+    var RETRIES = 3;
+    var RETRY_DELAY = 5000;
+    // Fields of a track message that are not the commit's: how it travels, and the
+    // identity, which is the Moodle page's.
+    var NOT_SENT = { type: true, action: true, flush: true, id: true, session: true, sesskey: true };
+
     /**
      * Create and start the relay.
      *
      * @param {Object} config iframeid, noticeid, contentorigin, cmid, trackurl, session,
-     *     sesskey; optionally savedelay, waitafterload and waittotal in ms.
-     * @param {Object} [deps] window, fetch and sendBeacon, for tests.
+     *     sesskey; optionally savedelay, retrydelay, waitafterload and waittotal in ms.
+     * @param {Object} [deps] window, fetch, sendBeacon and xhr (a factory), for tests.
      * @returns {{onMessage: Function, flush: Function}} Handlers, for tests.
      */
     function init(config, deps) {
@@ -52,6 +62,9 @@
         var doc = win.document;
         var fetchFn = deps.fetch || win.fetch.bind(win);
         var beacon = deps.sendBeacon || win.navigator.sendBeacon.bind(win.navigator);
+        var xhrFactory = deps.xhr || function () { return new win.XMLHttpRequest(); };
+        // How many times a save the server did not record is sent again by itself.
+        var retries = RETRIES;
         // The request body not yet confirmed by the server, and the timer that sends it.
         var pending = null;
         var timer = null;
@@ -102,11 +115,26 @@
             post(body).then(function (response) {
                 return response.text().then(function (text) {
                     // A newer body may have arrived meanwhile; a failed one stays pending
-                    // and goes out with the next save or when the page is left.
-                    if (recorded(response, text) && pending === body) { pending = null; }
+                    // and goes out again by itself, with the next save or when the page
+                    // is left.
+                    if (!recorded(response, text)) {
+                        retry(body);
+                    } else if (pending === body) {
+                        pending = null;
+                        retries = RETRIES;
+                    }
                     return null;
                 });
-            }).catch(function () { return null; });
+            }).catch(function () { retry(body); return null; });
+        }
+
+        // After the last answer on a page nothing else writes, so nothing else would
+        // send a failed save before the page is left.
+        function retry(body) {
+            if (pending === body && !timer && retries > 0) {
+                retries--;
+                timer = win.setTimeout(save, config.retrydelay || RETRY_DELAY);
+            }
         }
 
         // A content host never sees the session cookie, so the requests for the package
@@ -124,16 +152,21 @@
 
         function track(data) {
             if (!data.cmi || typeof data.cmi !== 'object') { return; }
-            // Identity (activity, attempt, session key) is this page's. The session key
-            // goes in the body, never in the URL (SEC-04).
-            pending = JSON.stringify({
-                id: config.cmid,
-                session: config.session,
-                cmi: data.cmi,
-                itemscores: (data.itemscores && typeof data.itemscores === 'object') ? data.itemscores : {},
-                answered: Array.isArray(data.answered) ? data.answered : undefined,
-                sesskey: config.sesskey
-            });
+            // Every field of the commit goes, as the tracker sends it without a content
+            // domain; track.php checks them. Identity (activity, attempt, session key) is
+            // this page's. The session key goes in the body, never in the URL (SEC-04).
+            var body = {};
+            for (var key in data) {
+                if (Object.prototype.hasOwnProperty.call(data, key) && !NOT_SENT.hasOwnProperty(key)) {
+                    body[key] = data[key];
+                }
+            }
+            body.itemscores = (data.itemscores && typeof data.itemscores === 'object') ? data.itemscores : {};
+            body.answered = Array.isArray(data.answered) ? data.answered : undefined;
+            body.id = config.cmid;
+            body.session = config.session;
+            body.sesskey = config.sesskey;
+            pending = JSON.stringify(body);
             if (timer) { win.clearTimeout(timer); }
             if (data.flush === true) {
                 save();
@@ -161,10 +194,22 @@
             }
         }
 
-        // Leaving the page: fetch may be cancelled, a beacon is not.
+        // Leaving the page: fetch may be cancelled, a beacon is not. A beacon is refused
+        // over 64 KiB (sendBeacon answers false): that body goes synchronously instead,
+        // which Firefox and Safari still send while the page is left.
         function flush() {
             if (timer) { win.clearTimeout(timer); timer = null; }
-            if (pending) { beacon(config.trackurl, new Blob([pending], { type: 'application/json' })); }
+            if (!pending) { return; }
+            var blob = new Blob([pending], { type: 'application/json' });
+            if (blob.size <= BEACON_LIMIT && beacon(config.trackurl, blob)) { return; }
+            try {
+                var xhr = xhrFactory();
+                xhr.open('POST', config.trackurl, false);
+                xhr.setRequestHeader('Content-Type', 'application/json');
+                xhr.send(pending);
+            } catch (e) {
+                // Chromium refuses a synchronous request while the page is left.
+            }
         }
 
         win.addEventListener('message', onMessage);

@@ -402,9 +402,9 @@
      *     #exelearningobject) for objectid resolution.
      *   - transport(data, sync): optional sink that REPLACES the direct XHR. On a
      *     content domain the tracker runs in the player page of the content origin
-     *     (js/content_player.js), which has no Moodle session: it hands {cmi,
-     *     itemscores, answered} to the Moodle page, and that page makes the
-     *     authenticated request. Returning false keeps the buffer dirty for a retry.
+     *     (js/content_player.js), which has no Moodle session: it hands every field
+     *     of the commit to the Moodle page, and that page adds the identity and makes
+     *     the authenticated request. Returning false keeps the buffer dirty for a retry.
      *   - commitDelay: quiet time in ms before an autocommit (default: 500).
      *   - xhrFactory(): returns an XMLHttpRequest-like object (default: real XHR).
      *   - setTimeout / clearTimeout: timer functions (default: globals).
@@ -530,11 +530,13 @@
             // Without interaction gating there is no attribution to report: omitting
             // answered keeps the server recording every scored iDevice.
             var answeredList = awaitInteraction ? answeredIds() : undefined;
+            var payload = buildPayload(cmid, session, cmi, itemScores, sesskey, answeredList);
             if (transport) {
                 // The sink owns the request, its retries and the unload flush, so the
-                // buffer is clean once the data has been handed over.
+                // buffer is clean once the data has been handed over. It gets every
+                // field of the commit, as sent without it; it supplies the identity.
                 try {
-                    if (transport({ cmi: cmi, itemscores: itemScores, answered: answeredList }, sync === true) === false) {
+                    if (transport(JSON.parse(payload), sync === true) === false) {
                         return false;
                     }
                     dirty = false;
@@ -542,7 +544,6 @@
                 } catch (e) { errCode = '101'; return false; }
             }
             var snapshot = JSON.stringify(cmi);
-            var payload = buildPayload(cmid, session, cmi, itemScores, sesskey, answeredList);
             try {
                 var xhr = xhrFactory();
                 // Synchronous in LMSFinish (student closes the tab); async otherwise.

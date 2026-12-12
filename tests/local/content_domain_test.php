@@ -393,8 +393,16 @@ final class content_domain_test extends advanced_testcase {
         $this->assertNotContains('allow-top-navigation-by-user-activation', $tokens);
         $this->assertNotContains('allow-modals', $tokens);
 
+        // A PDF is not sandboxed: browsers do not run their PDF viewer in a sandboxed document.
+        $this->assertSame(
+            ['Content-Security-Policy' => "frame-ancestors 'self' https://moodle.example.org"] + array_slice($headers, 1),
+            content_domain::headers('application/pdf')
+        );
+        $this->assertSame($headers, content_domain::headers('text/html'));
+
         // A Moodle that may be embedded anywhere has ancestors this plugin cannot list.
         $CFG->allowframembedding = 1;
         $this->assertSame('sandbox ' . content_domain::SANDBOX, content_domain::headers()['Content-Security-Policy']);
+        $this->assertArrayNotHasKey('Content-Security-Policy', content_domain::headers('application/pdf'));
     }
 }

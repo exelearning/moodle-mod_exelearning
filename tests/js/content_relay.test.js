@@ -37,7 +37,7 @@ const CONFIG = {
 const CMI = { 'cmi.core.score.raw': '80' };
 
 /** Starts a relay on a page with the activity iframe and the hidden error notice. */
-function start({ ok = true, body = '{"ok":true}' } = {}) {
+function start({ ok = true, body = '{"ok":true}', beaconed = true } = {}) {
     const player = {};
     const frame = { hidden: false, contentWindow: player };
     const notice = { hidden: true };
@@ -55,14 +55,21 @@ function start({ ok = true, body = '{"ok":true}' } = {}) {
     // What track.php answers to a recorded commit, unless the test says otherwise.
     const text = vi.fn(() => Promise.resolve(outcome.body));
     const fetch = vi.fn(() => Promise.resolve({ ok: outcome.ok, text }));
-    const sendBeacon = vi.fn(() => true);
-    init(CONFIG, { window: win, fetch, sendBeacon });
+    const sendBeacon = vi.fn(() => beaconed);
+    // Synchronous requests, as {async, body}.
+    const sent = [];
+    const xhr = () => ({
+        open: (method, url, async) => { sent.push({ async }); },
+        setRequestHeader: () => {},
+        send: (data) => { sent[sent.length - 1].body = data; },
+    });
+    init(CONFIG, { window: win, fetch, sendBeacon, xhr });
     const message = (data, from = {}) => listeners.message({
         data,
         source: 'source' in from ? from.source : player,
         origin: 'origin' in from ? from.origin : CONTENT,
     });
-    return { frame, notice, listeners, fetch, text, sendBeacon, message, outcome };
+    return { frame, notice, listeners, fetch, text, sendBeacon, sent, message, outcome };
 }
 
 const track = (extra = {}) => ({ type: 'mod_exelearning', action: 'track', cmi: CMI, ...extra });
@@ -91,6 +98,59 @@ describe('content relay', () => {
             answered: ['ide-q'],
             sesskey: 'KEY',
         });
+    });
+
+    it('saves every field of the commit, whatever the tracker puts in it', () => {
+        const page = start();
+        page.message(track({ flush: true, answeredat: { 'ide-q': 5 }, location: 'html/p2.html', session: 'FORGED' }));
+        expect(JSON.parse(page.fetch.mock.calls[0][1].body)).toEqual({
+            id: 42,
+            session: 'tok',
+            cmi: CMI,
+            itemscores: {},
+            answeredat: { 'ide-q': 5 },
+            location: 'html/p2.html',
+            sesskey: 'KEY',
+        });
+    });
+
+    // After the last answer on a page nothing else writes: a failed save would wait
+    // for the page to be left.
+    it('sends a failed save again by itself, a few times', async () => {
+        const page = start({ ok: false });
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(page.fetch).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(page.fetch).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(page.fetch).toHaveBeenCalledTimes(4);
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(page.fetch).toHaveBeenCalledTimes(4);
+        // Still pending, for the beacon.
+        page.listeners.pagehide();
+        expect(page.sendBeacon).toHaveBeenCalledTimes(1);
+    });
+
+    // Browsers refuse a beacon over 64 KiB; Firefox and Safari still send a synchronous
+    // request while the page is left.
+    it('sends a body too large for a beacon synchronously on leaving the page', () => {
+        const page = start();
+        page.message(track({ cmi: { 'cmi.suspend_data': 'x'.repeat(70 * 1024) } }));
+        page.listeners.pagehide();
+        expect(page.sendBeacon).not.toHaveBeenCalled();
+        expect(page.sent).toHaveLength(1);
+        expect(page.sent[0].async).toBe(false);
+        expect(JSON.parse(page.sent[0].body).sesskey).toBe('KEY');
+    });
+
+    it('sends synchronously what the browser refused to beacon', () => {
+        const page = start({ beaconed: false });
+        page.message(track());
+        page.listeners.pagehide();
+        expect(page.sendBeacon).toHaveBeenCalledTimes(1);
+        expect(page.sent).toHaveLength(1);
+        expect(page.sent[0].async).toBe(false);
     });
 
     it('ignores a message that does not come from the activity iframe', () => {

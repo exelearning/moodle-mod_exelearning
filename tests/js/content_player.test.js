@@ -100,6 +100,22 @@ describe('content player', () => {
         });
     });
 
+    it('hands over every field of a commit, whatever the tracker puts in it', () => {
+        const { win } = makeWindow();
+        let transport;
+        win.exeScormTracker = { createScormApi: (config) => { transport = config.transport; return { api: {} }; } };
+        boot(win);
+        expect(transport({ cmi: {}, answeredat: { 'ide-q': 5 }, location: 'html/p2.html' }, true)).toBe(true);
+        expect(win.parent.postMessage.mock.calls[1][0]).toEqual({
+            type: 'mod_exelearning',
+            action: 'track',
+            flush: true,
+            cmi: {},
+            answeredat: { 'ide-q': 5 },
+            location: 'html/p2.html',
+        });
+    });
+
     // The Moodle page keeps the session alive on this news (js/content_relay.js).
     it('reports every package page that loads', () => {
         const { win, frame } = makeWindow();

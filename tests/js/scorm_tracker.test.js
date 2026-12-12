@@ -1016,6 +1016,18 @@ describe('createScormApi: transport (content domain)', () => {
         expect(transport).toHaveBeenCalledTimes(1);
     });
 
+    // Whatever a commit carries reaches the Moodle page, which only adds the identity:
+    // a field added to the payload later must not be lost on a content domain.
+    it('hands the sink the commit exactly as it would be posted', () => {
+        const transport = vi.fn(() => true);
+        const { api } = createScormApi({ ...config(transport), cmid: 7, session: 's1', sesskey: 'k1' });
+        api.LMSSetValue('cmi.suspend_data', SCORED);
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        scheduled();
+        const [data] = transport.mock.calls[0];
+        expect(data).toEqual(JSON.parse(buildPayload(7, 's1', data.cmi, data.itemscores, 'k1', undefined)));
+    });
+
     it('marks an explicit commit as synchronous', () => {
         const transport = vi.fn(() => true);
         const { api } = createScormApi(config(transport));

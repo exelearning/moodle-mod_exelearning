@@ -190,7 +190,7 @@ the certificate and that the web server passes the host through.
 | Authenticated requests to Moodle from the package | possible | not possible |
 | Navigating the Moodle tab away, modal dialogs | possible through the Moodle page | blocked by the sandbox |
 | `localStorage`, IndexedDB of the package | shared with Moodle and every other package | separate for each activity |
-| Package URL opened outside the iframe | runs in the Moodle origin | runs in the content origin, sandboxed |
+| Package URL opened outside the iframe | runs in the Moodle origin | runs in the content origin, sandboxed (a PDF is not, see Limits) |
 | Grades and attempts | recorded | recorded |
 | Autoplay, clipboard, protected media | available | handed to the frame (`allow`) |
 | Camera, microphone, location | available, with the permissions given to the Moodle site | not available |
@@ -211,8 +211,8 @@ the certificate and that the web server passes the host through.
   origin, which frames the package. The SCORM 1.2 runtime of the package finds its
   `API` there, as it found it in the Moodle page before, and the tracker reads the
   package document there. Nothing in the package changes.
-- **Saving grades.** The player page posts the data to save to the Moodle page. That
-  page accepts a message only from the activity iframe and only from the activity's
+- **Saving grades.** The player page posts every field of the commit to the Moodle
+  page, which adds the identity (activity, attempt, session key). That page accepts a message only from the activity iframe and only from the activity's
   content origin, and makes the `track.php` request itself, so the session key never
   leaves Moodle. The server validates the data exactly as before.
 - **Keeping the session alive.** The requests for the package no longer carry the
@@ -228,7 +228,7 @@ the certificate and that the web server passes the host through.
   records it in the access log of the content hosts. It reveals the numeric ids of the
   user and of the activity context, and lets its holder fetch the files of that
   activity as that user until it expires. It gives no access to Moodle.
-- A failed save is retried by the Moodle page and sent again when the page is left;
+- A failed save is sent again by the Moodle page a few times, and when the page is left;
   the package itself is told the data was saved as soon as it is handed over. A save
   that Moodle answers with an error (an expired session) counts as failed, whatever
   its status.
@@ -237,8 +237,11 @@ the certificate and that the web server passes the host through.
   by then nobody is left to receive what the package hands over. Everything written
   before that moment is sent. Without a content domain the limit is the same in
   Chrome and Edge, which refuse the synchronous request the package would make.
-- What is sent when the page is left cannot be larger than 64 KiB, the limit browsers
-  put on a request that outlives its page. An ordinary save has no limit.
+- What is sent when the page is left goes in a beacon, which browsers refuse over
+  64 KiB. A larger body goes in a synchronous request instead, which Firefox and Safari
+  send and Chrome and Edge refuse. An ordinary save has no limit.
+- A PDF of the package is served without the sandbox, because browsers do not run their
+  PDF viewer in a sandboxed document. It keeps the other headers and its own origin.
 - The frame is handed autoplay, the clipboard and protected media. Camera, microphone
   and location are not handed over: a permission the user gave the Moodle site would
   pass to the package without a question. A package that needs them does not work on
