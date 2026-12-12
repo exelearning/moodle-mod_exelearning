@@ -126,11 +126,13 @@ class package {
      * The result has three outcomes, so that a caller only removes what a full
      * reading says is gone:
      *   - complete: a list, with $complete set to true. Only a well-formed ODE
-     *     manifest (an `ode` root with at least one page) gives one; an empty
-     *     list then really means "no gradable iDevice".
-     *   - partial: a list, with $complete false. A document that is not
-     *     well-formed goes through the legacy token scan, which can miss
-     *     iDevices, so what it finds may be registered but nothing else removed.
+     *     manifest (an `ode` root with at least one page, an `odeNavStructure`
+     *     with an id) gives one; an empty list then really means "no gradable
+     *     iDevice".
+     *   - partial: a list, with $complete false. A broken export (not well-formed,
+     *     but starting as an ODE manifest without an internal DOCTYPE subset) goes
+     *     through the legacy token scan, which can miss iDevices, so what it finds
+     *     may be registered but nothing else removed.
      *   - failed: null. content.xml is missing, empty, unreadable, not an ODE
      *     manifest, or was rejected for safety; nothing is known about its iDevices.
      *     A rejected document never reaches the token scan.
@@ -160,11 +162,16 @@ class package {
         // is namespace-, entity- and CDATA-safe.
         $dom = $this->load_dom($xml);
         if ($dom === null) {
-            // Not well-formed, but its iDevice tokens may still be recoverable,
-            // unless it declares internal entities: those are refused below when
-            // the document parses, and its raw text must not be trusted instead.
+            // Not well-formed, but a broken eXeLearning export may still give up its
+            // iDevice tokens. Only a document that starts as one reaches the token
+            // scan: an `ode` root after the prolog, in UTF-8 (a byte order mark
+            // allowed) and without an internal DOCTYPE subset. Entity declarations
+            // live only in that subset, and a parsed document that has them is
+            // refused below, so its raw text must not be trusted instead.
             // load_dom() already logged why we are here.
-            if (strpos($xml, '<!ENTITY') !== false) {
+            $prolog = '~^(?:\xEF\xBB\xBF)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*|<!DOCTYPE[^>\[]*>\s*)*'
+                . '<(?:[\w.-]+:)?ode[\s/>]~s';
+            if (!preg_match($prolog, $xml)) {
                 return $failed;
             }
             return ['status' => self::SCAN_PARTIAL, 'items' => $this->detect_gradable_idevices_regex($xml)];
@@ -186,12 +193,12 @@ class package {
         // Every eXeLearning export has an `ode` root and at least one page. A
         // well-formed document without them is not a manifest whose iDevices can
         // be known, so its empty result must not read as "no gradable iDevice". A
-        // page has an id: an empty `odePageId` is not one.
+        // page is an `odeNavStructure` with a non-empty `odePageId` child, in both
+        // serialisations (with or without the `odeNavStructures` wrapper): an id
+        // elsewhere, in metadata or a block, does not make a page.
         $xpath = new \DOMXPath($dom);
-        if (
-            $dom->documentElement->localName !== 'ode'
-            || $xpath->evaluate('count(//*[local-name()="odePageId"][normalize-space(.) != ""])') < 1
-        ) {
+        $pages = 'count(//*[local-name()="odeNavStructure"]/*[local-name()="odePageId"][normalize-space(.) != ""])';
+        if ($dom->documentElement->localName !== 'ode' || $xpath->evaluate($pages) < 1) {
             debugging('mod_exelearning: content.xml is not an eXeLearning manifest with pages.', DEBUG_DEVELOPER);
             return $failed;
         }
@@ -229,8 +236,8 @@ class package {
             $first = $errors[0] ?? null;
             debugging(
                 sprintf(
-                    'mod_exelearning: content.xml is not well-formed; using the legacy '
-                        . 'scan as a fallback. First libxml error (line %d): %s',
+                    'mod_exelearning: content.xml is not well-formed; a broken export falls back '
+                        . 'to the legacy scan. First libxml error (line %d): %s',
                     $first ? (int) $first->line : 0,
                     $first ? trim($first->message) : 'unknown'
                 ),

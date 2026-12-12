@@ -1355,9 +1355,9 @@ final class lib_test extends advanced_testcase {
     }
 
     /**
-     * A well-formed content.xml that cannot be a manifest (rejected for declaring
-     * entities, or with no page) gives no reading at all: nothing is added from its
-     * raw text and nothing is removed.
+     * A content.xml that cannot be a manifest (rejected for declaring entities,
+     * with no page, or broken without starting as an ODE manifest) gives no reading
+     * at all: nothing is added from its raw text and nothing is removed.
      *
      * @dataProvider unusable_manifest_provider
      * @param string $xml The content.xml document.
@@ -1397,6 +1397,13 @@ final class lib_test extends advanced_testcase {
             'internal entities' => [$entities],
             'no page' => ['<ode/>'],
             'not an ode root' => ['<html><odePageId>page-1</odePageId></html>'],
+            'page id outside the navigation structure' => [
+                '<ode><odeProperties><odePageId>page-1</odePageId></odeProperties></ode>',
+            ],
+            'broken, with an internal subset' => [str_replace('</ode>', '', $entities)],
+            'broken, not an ode root' => ['<html><odeNavStructure><odePageId>page-1</odePageId>'
+                . '<odeIdeviceId>idevice-new-1</odeIdeviceId><odeIdeviceTypeName>form</odeIdeviceTypeName>'
+                . '<jsonProperties>{"isScorm":1}</jsonProperties></odeNavStructure>'],
         ];
     }
 

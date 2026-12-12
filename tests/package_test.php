@@ -531,17 +531,39 @@ final class package_test extends advanced_testcase {
      */
     public function test_scan_distinguishes_empty_results(): void {
         $this->resetAfterTest();
+        $page = '<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>';
+        $broken = '<ode><odeNavStructure><odePageId>p1</odePageId>';
         $cases = [
-            '<ode><odePageId>p1</odePageId></ode>' => package::SCAN_COMPLETE,
-            '<ode><odePageId>p1</odePageId>' => package::SCAN_PARTIAL,
+            $page => package::SCAN_COMPLETE,
+            $broken => package::SCAN_PARTIAL,
             '<ode/>' => package::SCAN_FAILED,
             // A page has an id.
-            '<ode><odePageId/></ode>' => package::SCAN_FAILED,
-            '<ode><odePageId> </odePageId></ode>' => package::SCAN_FAILED,
+            '<ode><odeNavStructure><odePageId/></odeNavStructure></ode>' => package::SCAN_FAILED,
+            '<ode><odeNavStructure><odePageId> </odePageId></odeNavStructure></ode>' => package::SCAN_FAILED,
+            // A page id outside the navigation structure is not a page.
+            '<ode><odePageId>p1</odePageId></ode>' => package::SCAN_FAILED,
+            '<ode><odeProperties><odePageId>p1</odePageId></odeProperties></ode>' => package::SCAN_FAILED,
+            // A byte order mark and the encodings XML allows read like UTF-8.
+            "\xEF\xBB\xBF" . $page => package::SCAN_COMPLETE,
+            "\xEF\xBB\xBF" . $broken => package::SCAN_PARTIAL,
+            "\xFF\xFE" . mb_convert_encoding($page, 'UTF-16LE', 'UTF-8') => package::SCAN_COMPLETE,
+            '<?xml version="1.0" encoding="ISO-8859-1"?>' . $page => package::SCAN_COMPLETE,
+            // The external content.dtd of real exports is never loaded.
+            '<!DOCTYPE ode SYSTEM "content.dtd">' . $page => package::SCAN_COMPLETE,
+            '<!DOCTYPE ode SYSTEM "content.dtd">' . $broken => package::SCAN_PARTIAL,
+            // An internal subset without entities declares nothing the scan reads.
+            '<!DOCTYPE ode [ <!ELEMENT ode ANY> ]>' . $page => package::SCAN_COMPLETE,
+            // Text that only looks like a declaration does not keep a broken export from recovery.
+            '<ode><!-- <!ENTITY x "y"> --><odeNavStructure><odePageId>p1</odePageId>' => package::SCAN_PARTIAL,
+            // The token scan reads only what starts as an ODE manifest, in an ASCII-compatible
+            // encoding and without an internal subset whose declarations the parser would refuse.
+            '<html><odeNavStructure><odePageId>p1</odePageId>' => package::SCAN_FAILED,
+            '<!DOCTYPE ode [ <!ELEMENT ode ANY> ]>' . $broken => package::SCAN_FAILED,
+            "\xFF\xFE" . mb_convert_encoding($broken, 'UTF-16LE', 'UTF-8') => package::SCAN_FAILED,
         ];
         foreach ($cases as $xml => $status) {
-            $scan = (new package($this->make_package_file($xml)))->scan_gradable_idevices();
-            $this->assertSame($status, $scan['status']);
+            $scan = (new package($this->make_package_file((string) $xml)))->scan_gradable_idevices();
+            $this->assertSame($status, $scan['status'], bin2hex(substr((string) $xml, 0, 40)));
             $this->assertSame([], $scan['items']);
             if ($status !== package::SCAN_COMPLETE) {
                 $this->assertDebuggingCalled();
