@@ -1,0 +1,251 @@
+name: Mutation testing
+
+# Infection mutation testing (DEVELOPMENT.md#mutation-testing). Report-only: no
+# score gates anything, but a run that writes no report, or a failed smoke
+# check, fails the job.
+#  - Pull requests that touch the mutated source mutate only their changed lines.
+#  - When a pull request changes the mutation tooling, and on every manual
+#    run, a smoke shard checks the harness: a --noop run must detect no mutant
+#    (tests judge mutants by assertions only, ZIP tests included) and a real
+#    run of a small file must kill some with failed assertions.
+#  - A manual run without paths mutates the whole configured scope split into
+#    parallel shards: each shard is its own runner and Moodle database, so the
+#    single-thread rule per database still holds. There is no schedule: the
+#    code only changes through pull requests, which are already mutated.
+#  - A manual run with paths mutates only those paths.
+on:
+  pull_request:
+    paths:
+      - 'classes/completion/**'
+      - 'classes/grades/**'
+      - 'classes/local/**'
+      - 'infection.json5'
+      - 'scripts/mutation-test.sh'
+      - 'scripts/mutation-scope.sh'
+      - 'scripts/infection-kills.jq'
+      - 'scripts/test-mutation-tooling.sh'
+      - 'scripts/tests/infection-killed.json'
+      - 'scripts/infection-autoload.php'
+      - 'scripts/infection-bootstrap.php'
+      - 'scripts/phpunit-docker.sh'
+      - '.github/workflows/mutation.yml'
+  workflow_dispatch:
+    inputs:
+      paths:
+        description: 'Space-separated source paths to mutate (empty = whole configured scope)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # Grouped by event, and only pull request runs cancel each other: a manual
+  # dispatch must not cancel a pull request run on the same branch, or the
+  # reverse.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Decides what to run before anything expensive is installed.
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.scope.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The tooling's own checks first: they need neither Moodle nor Infection.
+      - name: Check the mutation tooling
+        run: bash scripts/test-mutation-tooling.sh
+
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          INPUT_PATHS: ${{ inputs.paths }}
+        run: |
+          shards=$(bash scripts/mutation-scope.sh)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          if [ "$shards" = '[]' ]; then
+            echo "No mutable PHP source or mutation tooling changed: nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  infection:
+    name: infection (${{ matrix.shard.name }})
+    needs: scope
+    if: needs.scope.outputs.shards != '[]'
+    runs-on: ubuntu-22.04
+    # Escaped mutants rerun every covering test; GitHub caps a job at 360 minutes.
+    timeout-minutes: 330
+
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.scope.outputs.shards) }}
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: 'postgres'
+          POSTGRES_HOST_AUTH_METHOD: 'trust'
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=3
+
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v7
+        with:
+          path: plugin
+          # Full history so --git-diff-base can find the merge base on pull requests.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # One representative cell of the CI matrix (Moodle 5.0, PHP 8.3, PostgreSQL),
+      # the same one that produces coverage. Infection 0.35 needs PHP >= 8.3.
+      # xdebug, as in ci.yml's coverage cell: pcov misses some executed lines,
+      # and Infection skips the mutants on lines it believes are not covered.
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          ini-values: max_input_vars=5000
+          coverage: xdebug
+
+      - name: Initialise moodle-plugin-ci
+        run: |
+          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci ^4
+          echo "$(cd ci/bin; pwd)" >> "$GITHUB_PATH"
+          echo "$(cd ci/vendor/bin; pwd)" >> "$GITHUB_PATH"
+          sudo locale-gen en_AU.UTF-8
+
+      - name: Install moodle-plugin-ci
+        # Also initialises Moodle's PHPUnit environment.
+        run: moodle-plugin-ci install --plugin ./plugin --db-host=127.0.0.1
+        env:
+          DB: pgsql
+          MOODLE_BRANCH: MOODLE_500_STABLE
+
+      # Negative control: a --noop mutant changes nothing, so every one must
+      # run and escape. A detected one means something other than an assertion
+      # failed, such as the file:// workaround in scripts/infection-bootstrap.php
+      # (a failing bootstrap makes PHPUnit exit with an error, which Infection
+      # counts as a kill); an uncovered or skipped one means the tests did not
+      # run it. Timeouts are allowed: they count as escaped and depend on the
+      # runner. Its reports are kept apart, in build/infection-noop.
+      # Positive control: real mutants of the same file must be killed by a
+      # failed assertion of those tests, which shows the mutated code is the
+      # code they run. A kill by an error alone could still be the harness.
+      - name: Smoke check
+        if: matrix.shard.name == 'smoke'
+        working-directory: moodle/mod/exelearning
+        run: |
+          set -- classes/grades/grade_recalculator.php tests/grademodel_test.php tests/grades_test.php
+          sh scripts/mutation-test.sh --no-progress --noop "$@"
+          jq -e '.stats | .escapedCount > 0 and .escapedCount + .timeOutCount == .totalMutantsCount' build/infection/summary.json \
+            || { echo "::error::Not every --noop mutant ran and escaped: something other than assertions decides the result."; exit 1; }
+          rm -rf build/infection-noop
+          mv build/infection build/infection-noop
+          sh scripts/mutation-test.sh --no-progress "$@"
+          jq -e -f scripts/infection-kills.jq build/infection/infection.json | jq -e '.assertion > 0' >/dev/null \
+            || { echo "::error::No mutant was killed by a failed assertion PHPUnit reported."; exit 1; }
+
+      - name: Run Infection
+        if: matrix.shard.name != 'smoke'
+        # moodle-plugin-ci copies the plugin, .git included, to moodle/mod/exelearning.
+        working-directory: moodle/mod/exelearning
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PATHS: ${{ matrix.shard.paths }}
+        run: |
+          set -f -o pipefail
+          # Infection diffs with git's defaults: make a renamed file a new one,
+          # as the scope job counted it, instead of a rename its filter skips.
+          git config diff.renames false
+          if [ "$EVENT" = "pull_request" ]; then
+            set -- --git-diff-lines --git-diff-base="origin/$BASE_REF"
+          else
+            # Word-split the paths into separate arguments (globbing is off).
+            # shellcheck disable=SC2086
+            set -- $PATHS
+          fi
+          sh scripts/mutation-test.sh --no-progress --logger-github=true "$@" | tee "$RUNNER_TEMP/infection.out"
+          # With a path or diff filter that no test executes, Infection exits 0
+          # without a report: say so, and fail on any other missing report.
+          if [ ! -s build/infection/summary.json ]; then
+            if grep -q 'No source code from the diff was executed' "$RUNNER_TEMP/infection.out"; then
+              echo "::notice::No test executes the selected code: nothing was mutated."
+              echo "No test executes the selected code: nothing was mutated." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::Infection wrote no summary."
+              exit 1
+            fi
+          fi
+
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        working-directory: moodle/mod/exelearning
+        env:
+          SHARD: ${{ matrix.shard.name }}
+        run: |
+          f=build/infection/summary.json
+          if [ ! -f "$f" ]; then
+            echo "No Infection summary was produced; see the Run Infection step log." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Infection counts a mutant as killed whether a test failed an
+          # assertion or errored (a TypeError from a mutated signature, for
+          # example). Report the two apart, read from PHPUnit's output (a
+          # heuristic, see scripts/infection-kills.jq): only the first shows an
+          # assertion; the rest includes output it does not recognise.
+          killed='{"assertion": 0, "other": 0}'
+          if [ -f build/infection/infection.json ]; then
+            killed=$(jq -c -f scripts/infection-kills.jq build/infection/infection.json)
+          fi
+          {
+          jq -r --argjson killed "$killed" '.stats | [
+            "## Mutation testing: \(env.SHARD)",
+            "",
+            "| Metric | Value |",
+            "| --- | ---: |",
+            "| Mutants | \(.totalMutantsCount) |",
+            "| Killed | \(.killedCount) |",
+            "| Killed by a failed assertion (PHPUnit output, heuristic) | \($killed.assertion) |",
+            "| Killed otherwise (errors, crashes, unrecognised output) | \($killed.other) |",
+            "| Escaped | \(.escapedCount) |",
+            "| Not covered | \(.notCoveredCount) |",
+            "| Timed out | \(.timeOutCount) |",
+            "| Errors | \(.errorCount) |",
+            "| Syntax errors | \(.syntaxErrorCount) |",
+            "| Skipped / ignored | \(.skippedCount) / \(.ignoredCount) |",
+            "| MSI | \(.msi)% |",
+            "| Covered-code MSI | \(.coveredCodeMsi)% |",
+            "| Mutation code coverage | \(.mutationCodeCoverage)% |"
+          ] | .[]' "$f"
+          echo ""
+          echo "Full reports (HTML, JSON, text) are in the \`infection-report-$SHARD\` artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: infection-report-${{ matrix.shard.name }}
+          path: |
+            moodle/mod/exelearning/build/infection*/*.html
+            moodle/mod/exelearning/build/infection*/*.json
+            moodle/mod/exelearning/build/infection*/*.log
+            moodle/mod/exelearning/build/infection*/*.md
+          if-no-files-found: warn
+          retention-days: 30

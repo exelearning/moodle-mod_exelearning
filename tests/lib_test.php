@@ -846,23 +846,15 @@ final class lib_test extends advanced_testcase {
             ]),
             'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
         ]);
-        $cm = get_coursemodule_from_instance('exelearning', $instance->id);
-        $context = \context_module::instance($cm->id);
         $before = $DB->get_records_menu('exelearning_grade_item', ['exelearningid' => $instance->id], '', 'objectid, itemnumber');
         $gradeitemids = $DB->get_records_menu('grade_items', [
             'itemmodule' => 'exelearning', 'iteminstance' => $instance->id,
         ], '', 'itemnumber, id');
 
-        $fs = get_file_storage();
-        $fs->delete_area_files($context->id, 'mod_exelearning', 'package');
-        $fs->create_file_from_pathname([
-            'contextid' => $context->id, 'component' => 'mod_exelearning', 'filearea' => 'package',
-            'itemid' => 0, 'filepath' => '/', 'filename' => 'titled.elpx',
-        ], $this->make_titled_package([
+        $delta = $this->resync_with_package($instance, [
             ['idevice-tf-1', 'trueorfalse', 'Renamed title'],
             ['idevice-guess-1', 'guess', 'Guess it'],
-        ]));
-        $delta = exelearning_sync_grade_items($instance->id, $context->id);
+        ]);
 
         $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0], $delta);
         $this->assertEquals(
@@ -875,6 +867,141 @@ final class lib_test extends advanced_testcase {
         $names = $this->gradebook_column_names($instance);
         $this->assertSame('Unit · Page 1 · Renamed title', $names[$before['idevice-tf-1']]);
         $this->assertSame('Unit · Page 1 · Guess it', $names[$before['idevice-guess-1']]);
+    }
+
+    /**
+     * Replaces the activity's package with one built by make_titled_package() and re-syncs.
+     *
+     * @param \stdClass $instance The exelearning instance.
+     * @param array $blocks Blocks for make_titled_package().
+     * @return array The sync delta.
+     */
+    protected function resync_with_package(\stdClass $instance, array $blocks): array {
+        $cm = get_coursemodule_from_instance('exelearning', $instance->id);
+        $context = \context_module::instance($cm->id);
+        $fs = get_file_storage();
+        $fs->delete_area_files($context->id, 'mod_exelearning', 'package');
+        $fs->create_file_from_pathname([
+            'contextid' => $context->id, 'component' => 'mod_exelearning', 'filearea' => 'package',
+            'itemid' => 0, 'filepath' => '/', 'filename' => 'titled.elpx',
+        ], $this->make_titled_package($blocks));
+        return exelearning_sync_grade_items($instance->id, $context->id);
+    }
+
+    /**
+     * An iDevice removed from the package loses its gradebook column and its row is
+     * soft-deleted. When it comes back it reuses its row and itemnumber and counts as
+     * changed (its old grades may no longer fit), and a new iDevice counts as added.
+     */
+    public function test_sync_removes_and_restores_idevices(): void {
+        global $DB;
+        $kept = ['idevice-tf-1', 'trueorfalse', 'Kept'];
+        $dropped = ['idevice-guess-1', 'guess', 'Dropped'];
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([$kept, $dropped]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $itemnumbers = $DB->get_records_menu(
+            'exelearning_grade_item',
+            ['exelearningid' => $instance->id],
+            '',
+            'objectid, itemnumber'
+        );
+        $row = fn(string $objectid): \stdClass => $DB->get_record(
+            'exelearning_grade_item',
+            ['exelearningid' => $instance->id, 'objectid' => $objectid],
+            'deleted, itemnumber',
+            MUST_EXIST
+        );
+
+        $delta = $this->resync_with_package($instance, [$kept]);
+
+        $this->assertSame(['added' => 0, 'removed' => 1, 'changed' => 0, 'capped' => 0], $delta);
+        $this->assertSame(1, (int) $row('idevice-guess-1')->deleted);
+        $this->assertSame(0, (int) $row('idevice-tf-1')->deleted);
+        $this->assertSame([(int) $itemnumbers['idevice-tf-1']], array_keys($this->gradebook_column_names($instance)));
+
+        $delta = $this->resync_with_package($instance, [$kept, $dropped, ['idevice-form-1', 'form', 'New']]);
+
+        $this->assertSame(['added' => 1, 'removed' => 0, 'changed' => 1, 'capped' => 0], $delta);
+        $this->assertSame(0, (int) $row('idevice-guess-1')->deleted);
+        $this->assertSame((int) $itemnumbers['idevice-guess-1'], (int) $row('idevice-guess-1')->itemnumber);
+        $this->assertCount(3, $this->gradebook_column_names($instance));
+    }
+
+    /**
+     * Two activities built from the same package (so with the same iDevice ids)
+     * each get their own grade item rows. Syncing a changed package into one,
+     * moving its items to a grade category, or switching its grading off leaves
+     * the other untouched: its grade item rows, gradebook columns and category,
+     * and its scan marker.
+     */
+    public function test_grade_item_changes_stay_within_their_activity(): void {
+        global $DB;
+        $first = $this->create_activity();
+        $second = $this->getDataGenerator()->get_plugin_generator('mod_exelearning')
+            ->create_instance(['course' => $first->course]);
+        $category = $this->getDataGenerator()->create_grade_category(['courseid' => $first->course]);
+        $DB->set_field('exelearning', 'gradesyncrev', 99, ['id' => $second->id]);
+        $columns = fn(\stdClass $instance): array => $DB->get_records('grade_items', [
+            'itemmodule' => 'exelearning', 'iteminstance' => $instance->id,
+        ], 'itemnumber', 'itemnumber, itemname, categoryid');
+        $snapshot = fn(): array => [
+            $DB->get_records('exelearning_grade_item', ['exelearningid' => $second->id], 'id'),
+            $columns($second),
+            $DB->get_field('exelearning', 'gradesyncrev', ['id' => $second->id]),
+        ];
+        $before = $snapshot();
+        $this->assertCount(2, $before[0]);
+        $this->assertCount(2, $before[1]);
+
+        $this->resync_with_package($first, [['idevice-other', 'trueorfalse', 'Only in the first']]);
+        $first->gradecat = $category->id;
+        \mod_exelearning\grades\grade_item_manager::apply_category($first);
+        $this->assertSame([(int) $category->id], array_map('intval', array_unique(array_column($columns($first), 'categoryid'))));
+        \mod_exelearning\grades\grade_item_manager::remove_all($first);
+
+        $this->assertEquals($before, $snapshot());
+    }
+
+    /**
+     * Each sync records max(revision, 1) as the scanned revision, which the view.php
+     * self-heal compares to decide whether to rescan the package; a programmatic
+     * upload with revision 0 still counts as scanned.
+     */
+    public function test_sync_records_the_scanned_revision(): void {
+        global $DB;
+        $instance = $this->create_activity();
+
+        foreach ([0 => 1, 1 => 1, 7 => 7] as $revision => $expected) {
+            $DB->update_record('exelearning', (object) [
+                'id' => $instance->id, 'revision' => $revision, 'gradesyncrev' => 0,
+            ]);
+            exelearning_sync_grade_items($instance->id);
+            $this->assertSame(
+                $expected,
+                (int) $DB->get_field('exelearning', 'gradesyncrev', ['id' => $instance->id]),
+                "revision $revision"
+            );
+        }
+    }
+
+    /**
+     * A package-controlled iDevice id longer than its char(191) column is clamped
+     * to the column width instead of failing the sync (B5, DEC-34-01).
+     */
+    public function test_sync_clamps_overlong_idevice_ids(): void {
+        global $DB;
+        $long = str_repeat('o', 200);
+
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([[$long, 'trueorfalse', 'Long id']]),
+        ]);
+
+        $this->assertSame(
+            [substr($long, 0, 191)],
+            $DB->get_fieldset_select('exelearning_grade_item', 'objectid', 'exelearningid = ?', [$instance->id])
+        );
     }
 
     /**

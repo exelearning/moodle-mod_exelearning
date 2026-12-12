@@ -27,6 +27,13 @@ mod_exelearning-*.zip
 # Node
 node_modules/
 
+# Moodle-generated plugin PHPUnit configs (util.php --buildcomponentconfigs)
+phpunit.xml
+.phpunit.cache/
+
+# Mutation testing (Infection) reports and temporary files
+/build/
+
 # JS test artifacts (Vitest)
 coverage/
 junit-js.xml

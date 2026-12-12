@@ -99,6 +99,17 @@ fix:
 test: check-docker
 	docker compose exec moodle sh /var/www/html/mod/exelearning/scripts/phpunit-docker.sh $(ARGS)
 
+# Run mutation testing (Infection) inside the Docker `moodle` container. Run
+# `make test` once first: it initialises Moodle's PHPUnit environment. The first
+# run installs pcov in the container (as root) and downloads the pinned Infection
+# PHAR to vendor/. ARGS go to Infection unchanged, e.g.:
+#   make test-mutation ARGS=classes/local/track.php
+#   make test-mutation ARGS="classes/grades tests/grades_test.php"
+# Reports are written to build/infection/. See DEVELOPMENT.md#mutation-testing.
+test-mutation: check-docker
+	docker compose exec -u root moodle sh -c 'php -m | grep -qix pcov || apk add --no-cache "php$$(php -r "echo PHP_MAJOR_VERSION.PHP_MINOR_VERSION;")-pecl-pcov"'
+	docker compose exec -e HOME=/tmp moodle sh /var/www/html/mod/exelearning/scripts/mutation-test.sh $(ARGS)
+
 # Run PHP Mess Detector exactly as CI does: moodle-plugin-ci with Moodle's rules.
 # It is not a Composer dependency (it needs packages outside Packagist), so the
 # first run installs it under vendor/. Its phpmd command does not need Moodle:
@@ -283,6 +294,7 @@ help:
 	@echo "  lint                   - Run code linting using Composer"
 	@echo "  fix                    - Automatically fix code style issues using Composer"
 	@echo "  test                   - Run PHPUnit in the Docker moodle container (make upd first)"
+	@echo "  test-mutation          - Run Infection mutation testing in the moodle container (ARGS=paths)"
 	@echo "  phpmd                  - Run PHP Mess Detector with moodle-plugin-ci, as in CI"
 	@echo "  behat                  - Run Behat tests using Composer"
 	@echo "  coverage               - Run PHPUnit with a text coverage report (needs xdebug/pcov)"

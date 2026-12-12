@@ -61,6 +61,7 @@ provide general examples and do not override code or official documentation.
 | [changelog](.agents/skills/changelog/SKILL.md) | Draft changelog entries from merged PRs |
 | [moodle-phpunit-testing](.agents/skills/moodle-phpunit-testing/SKILL.md) | PHPUnit patterns, using this project's harness |
 | [moodle-amd-javascript](.agents/skills/moodle-amd-javascript/SKILL.md) | Moodle AMD, not the tracker or upstream editor |
+| [mutation-testing](.agents/skills/mutation-testing/SKILL.md) | Infection runs, local or manual CI, and escaped mutants |
 | [github-actions-hardening](.agents/skills/github-actions-hardening/SKILL.md) | Author or review workflows and permissions |
 
 Before using external examples, read the compatibility limits in
@@ -77,7 +78,8 @@ tags, never SHA pins; checkout `v7`, create-pull-request `v8`, and update-agent-
 ## Documentation and commands
 
 [DEVELOPMENT](DEVELOPMENT.md) documents commands; Makefile and CI resolve discrepancies.
-`make test ARGS=mod/exelearning/tests/track_test.php`, `make test-js`, `make check-version`.
+`make test ARGS=mod/exelearning/tests/track_test.php`, `make test-js`, `make check-version`,
+`make test-mutation ARGS=classes/local/track.php` (Infection; see DEVELOPMENT.md).
 Do not point PHPUnit at the entire plugin directory: its `vendor/` can cause collisions.
 
 For architecture decisions, read [research/AGENTS.md](research/AGENTS.md) and the

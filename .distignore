@@ -46,3 +46,10 @@ DEVELOPMENT.md
 # Build artifacts (coverage/ is gitignored but git ls-files -o would still pick it up)
 mod_exelearning-*.zip
 coverage
+
+# Mutation testing (Infection): config, reports, and the plugin PHPUnit configs
+# that Moodle generates into the plugin tree (any depth).
+infection.json5
+build/
+phpunit.xml
+*/phpunit.xml
