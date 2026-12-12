@@ -517,6 +517,13 @@ final class package_test extends advanced_testcase {
         $this->assertDebuggingCalled();
         $this->assertNull($detected);
         $this->assertFalse($complete);
+
+        // Nor when the same document is not well-formed, which keeps it from the parser.
+        $broken = str_replace('</ode>', '', $xml);
+        $detected = (new package($this->make_package_file($broken)))->detect_gradable_idevices($complete);
+        $this->assertDebuggingCalled();
+        $this->assertNull($detected);
+        $this->assertFalse($complete);
     }
 
     /**
@@ -528,6 +535,9 @@ final class package_test extends advanced_testcase {
             '<ode><odePageId>p1</odePageId></ode>' => package::SCAN_COMPLETE,
             '<ode><odePageId>p1</odePageId>' => package::SCAN_PARTIAL,
             '<ode/>' => package::SCAN_FAILED,
+            // A page has an id.
+            '<ode><odePageId/></ode>' => package::SCAN_FAILED,
+            '<ode><odePageId> </odePageId></ode>' => package::SCAN_FAILED,
         ];
         foreach ($cases as $xml => $status) {
             $scan = (new package($this->make_package_file($xml)))->scan_gradable_idevices();

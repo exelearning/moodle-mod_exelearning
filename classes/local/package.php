@@ -160,8 +160,13 @@ class package {
         // is namespace-, entity- and CDATA-safe.
         $dom = $this->load_dom($xml);
         if ($dom === null) {
-            // Not well-formed, but its iDevice tokens may still be recoverable.
+            // Not well-formed, but its iDevice tokens may still be recoverable,
+            // unless it declares internal entities: those are refused below when
+            // the document parses, and its raw text must not be trusted instead.
             // load_dom() already logged why we are here.
+            if (strpos($xml, '<!ENTITY') !== false) {
+                return $failed;
+            }
             return ['status' => self::SCAN_PARTIAL, 'items' => $this->detect_gradable_idevices_regex($xml)];
         }
 
@@ -180,11 +185,12 @@ class package {
 
         // Every eXeLearning export has an `ode` root and at least one page. A
         // well-formed document without them is not a manifest whose iDevices can
-        // be known, so its empty result must not read as "no gradable iDevice".
+        // be known, so its empty result must not read as "no gradable iDevice". A
+        // page has an id: an empty `odePageId` is not one.
         $xpath = new \DOMXPath($dom);
         if (
             $dom->documentElement->localName !== 'ode'
-            || $xpath->evaluate('count(//*[local-name()="odePageId"])') < 1
+            || $xpath->evaluate('count(//*[local-name()="odePageId"][normalize-space(.) != ""])') < 1
         ) {
             debugging('mod_exelearning: content.xml is not an eXeLearning manifest with pages.', DEBUG_DEVELOPER);
             return $failed;
