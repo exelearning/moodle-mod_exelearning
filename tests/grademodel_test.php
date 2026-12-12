@@ -141,6 +141,20 @@ final class grademodel_test extends advanced_testcase {
     }
 
     /**
+     * A teacher may lock the overall column: core then refuses to change it, and the
+     * sync carries on instead of failing on every view and save.
+     */
+    public function test_overall_sync_keeps_a_locked_column(): void {
+        $instance = $this->create_activity(['grademodel' => EXELEARNING_GRADEMODEL_OVERALL]);
+        $this->fetch_item($instance, 0)->set_locked(1);
+
+        exelearning_sync_grade_items($instance->id);
+        $this->assertTrue(exelearning_update_instance($this->update_payload($instance, ['name' => 'Updated activity'])));
+
+        $this->assertTrue((bool) $this->fetch_item($instance, 0)->is_locked());
+    }
+
+    /**
      * Switching PERITEM → OVERALL on update removes the per-iDevice columns and
      * creates the overall column.
      */
