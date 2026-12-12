@@ -115,7 +115,9 @@ describe('content player', () => {
         vi.advanceTimersByTime(0);
         const [message, target] = win.parent.postMessage.mock.calls[1];
         expect(target).toBe(APP);
-        expect(message).toEqual({
+        // What the tracker adds to a commit (answeredat, with PR 193) goes too: the
+        // Moodle page applies the contract.
+        expect(message).toMatchObject({
             type: 'mod_exelearning',
             action: 'track',
             cmi: { 'cmi.suspend_data': '1. "Quiz"; score: 80%; weighted: 100%', 'cmi.core.score.raw': '80' },
