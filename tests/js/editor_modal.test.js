@@ -54,6 +54,28 @@ it('unlocks a timed-out save and ignores late replies after retry', async () => 
     expect(source.postMessage).toHaveBeenCalledTimes(2);
 });
 
+it('uploads an export that arrives after its timeout', async () => {
+    const requestId = await start();
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(save.disabled).toBe(false);
+    message({type: 'EXPORT_FILE', requestId, bytes: new Uint8Array([1])});
+    await flush();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(save.disabled).toBe(true);
+});
+
+it('does not let the teacher close the editor while the package uploads', async () => {
+    const requestId = await start();
+    message({type: 'EXPORT_FILE', requestId, bytes: new Uint8Array([1])});
+    await flush();
+    const signal = fetch.mock.calls[0][1].signal;
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));
+    document.querySelector('#exeweb-editor-close').click();
+    await flush();
+    expect(signal.aborted).toBe(false);
+    expect(document.querySelector('#exeweb-editor-overlay')).not.toBeNull();
+});
+
 it('keeps the new loader when the previous session finishes closing', async () => {
     await start();
     await close(true);
