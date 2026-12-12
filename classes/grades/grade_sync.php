@@ -160,20 +160,26 @@ final class grade_sync {
         $complete = $scan['status'] === package::SCAN_COMPLETE;
         $delta['incomplete'] = $complete ? 0 : 1;
 
-        [$unique, $labelcount] = self::index_detected($instance, $scan['items'], $delta);
-
-        // Existing rows, matched by the same identity. The first row of an identity
-        // wins (only possible on PostgreSQL, for rows written before this rule).
         $rows = $DB->get_records(
             'exelearning_grade_item',
             ['exelearningid' => $instance->id],
             'itemnumber ASC',
             'id, objectid, itemnumber, deleted, contenthash, name'
         );
-        $existing = [];
+        // Existing rows: an exact match first, so a row keeps its own column, then
+        // one of the same identity. Two rows can share an identity only on
+        // PostgreSQL, for rows written before the identity rule; the first wins.
+        $exact = [];
+        $folded = [];
         foreach ($rows as $row) {
-            $existing[self::identity((string) $row->objectid) ?? ''] ??= $row;
+            $exact[(string) $row->objectid] = $row;
+            $identity = self::identity((string) $row->objectid);
+            if ($identity !== null) {
+                $folded[$identity] ??= $row;
+            }
         }
+
+        [$unique, $labelcount] = self::index_detected($instance, $scan['items'], $exact, $delta);
 
         $nextnum = (int) $DB->get_field_sql(
             "SELECT COALESCE(MAX(itemnumber),0) FROM {exelearning_grade_item}
@@ -190,8 +196,12 @@ final class grade_sync {
 
             $newhash = $d->contenthash ?? null;
 
-            if (isset($existing[$key])) {
-                $row = $existing[$key];
+            // A row of the same identity takes the package's spelling, which the
+            // tracker sends. No other row can hold that spelling: on PostgreSQL it
+            // would have matched exactly, and on MySQL the unique index would see it
+            // as this same row.
+            $row = $exact[(string) $d->objectid] ?? $folded[$key] ?? null;
+            if ($row !== null) {
                 // An in-place options/scoring edit keeps the objectid but changes
                 // the content block hash; a re-appearing (un-deleted) iDevice also
                 // counts as a change worth flagging. Rows synced before this column
@@ -311,15 +321,22 @@ final class grade_sync {
      *
      * @param stdClass $instance Activity record.
      * @param array $detected Detected iDevices.
+     * @param array $stored Stored rows keyed by their exact objectid.
      * @param array $delta Sync counters, updated for unusable identities.
      * @return array Pair of iDevices by identity and frequencies by label.
      */
-    private static function index_detected(stdClass $instance, array $detected, array &$delta): array {
+    private static function index_detected(stdClass $instance, array $detected, array $stored, array &$delta): array {
         // Group the detected iDevices by identity: an id that cannot identify a
         // column, or that several iDevices share, registers none of them.
         $groups = [];
         foreach ($detected as $d) {
             $key = self::identity((string) $d->objectid);
+            if ($key === null && isset($stored[(string) $d->objectid])) {
+                // A column registered before the identity rule keeps working: the
+                // tracker sends this exact id, and it still matches its row exactly.
+                // The NUL prefix keeps it apart from every identity.
+                $key = "\0" . $d->objectid;
+            }
             if ($key === null) {
                 $delta['unusable']++;
                 continue;

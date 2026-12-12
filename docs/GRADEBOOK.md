@@ -80,13 +80,16 @@ page-local index the producer emits — which collides across pages. The `exelea
   trailing spaces there, which the character rule excludes). An identity shared by several iDevices, on one page or
   several, registers none of them: one column would otherwise take whichever score the browser reported last.
   Such iDevices get no column and their results are not graded; the teacher is warned (`gradeitemidsunusable`) and
-  a registered iDevice whose id becomes repeated loses its column like a removed one. A stored row whose id differs
-  only in case is reused and takes the new spelling. Before inserting, the sync also asks the database whether the
+  a registered iDevice whose id becomes repeated loses its column like a removed one. A stored row is matched by
+  its exact id first, then by identity, and takes the package's spelling. A row stored before this rule whose id
+  the rule would refuse keeps its column while the package still has that exact id; only new ids of that kind are
+  refused. Before inserting, the sync also asks the database whether the
   id already exists, which catches rows stored before this rule that the database compares more loosely.
 - **Scanned-revision marker.** `gradesyncrev` records the revision a sync has scanned, so the view.php self-heal does
   not rescan it on every visit. Every gradebook write of a sync and the marker commit in one transaction: a sync that
   fails part way changes nothing and leaves the revision unmarked, so the next view or save retries it (the
-  self-heal logs the failure and still shows the content). An unreadable package is marked like any other, since the
+  self-heal and the runtime refresh log the failure and still show the content, and an editor save still succeeds,
+  since its package is stored). An unreadable package is marked like any other, since the
   same revision reads the same way; the next saved revision is scanned afresh. An ungraded activity is marked too.
 - **Content-hash staleness detection (DEC-12-01)**: each row stores `contenthash` (sha1 of the iDevice content block,
   `db/install.xml:57`). An in-place options/scoring edit keeps the `objectid` but changes the hash; the sync flags it

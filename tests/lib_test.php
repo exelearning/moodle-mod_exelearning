@@ -1147,6 +1147,67 @@ final class lib_test extends advanced_testcase {
     }
 
     /**
+     * An id that the identity rule would refuse today (here, a space and an accent)
+     * but that already has a row keeps its column: the tracker sends that exact id
+     * and it still matches. Only new ids of that kind are refused.
+     */
+    public function test_sync_keeps_a_column_registered_before_the_identity_rule(): void {
+        global $DB;
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([['idevice-ok', 'trueorfalse', 'Ok']]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $DB->insert_record('exelearning_grade_item', (object) [
+            'exelearningid' => $instance->id, 'itemnumber' => 5, 'objectid' => 'idevice ñ1',
+            'idevicetype' => 'form', 'name' => 'Legacy', 'grademax' => 100, 'grademin' => 0,
+            'deleted' => 0, 'timecreated' => time(), 'timemodified' => time(),
+        ]);
+
+        $delta = $this->resync_with_package($instance, [
+            ['idevice-ok', 'trueorfalse', 'Ok'],
+            ['idevice ñ1', 'form', 'Legacy'],
+        ]);
+
+        $this->assertSame(['added' => 0, 'removed' => 0, 'changed' => 0, 'capped' => 0, 'unusable' => 0,
+            'incomplete' => 0], $delta);
+        $this->assertSame(0, (int) $DB->get_field('exelearning_grade_item', 'deleted', [
+            'exelearningid' => $instance->id, 'itemnumber' => 5,
+        ]));
+        $this->assertSame([1, 5], array_keys($this->gradebook_column_names($instance)));
+    }
+
+    /**
+     * On PostgreSQL, rows written before the identity rule may hold two ids that only
+     * differ in case. Once the package keeps one of them, that one keeps its own row
+     * and column, and the other is removed, instead of one taking over the other's
+     * row and colliding with the unique index.
+     */
+    public function test_sync_prefers_the_row_with_the_exact_id(): void {
+        global $DB;
+        if ($DB->get_dbfamily() === 'mysql') {
+            $this->markTestSkipped('MySQL and MariaDB cannot store two ids that only differ in case.');
+        }
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([['idevice-ABC', 'trueorfalse', 'Upper']]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $DB->insert_record('exelearning_grade_item', (object) [
+            'exelearningid' => $instance->id, 'itemnumber' => 2, 'objectid' => 'idevice-abc',
+            'idevicetype' => 'trueorfalse', 'name' => 'Lower', 'grademax' => 100, 'grademin' => 0,
+            'deleted' => 0, 'timecreated' => time(), 'timemodified' => time(),
+        ]);
+
+        $delta = $this->resync_with_package($instance, [['idevice-abc', 'trueorfalse', 'Lower']]);
+
+        $this->assertSame(1, $delta['removed']);
+        $this->assertSame(
+            ['idevice-ABC' => '1', 'idevice-abc' => '0'],
+            $DB->get_records_menu('exelearning_grade_item', ['exelearningid' => $instance->id], 'itemnumber', 'objectid, deleted')
+        );
+        $this->assertSame([2], array_keys($this->gradebook_column_names($instance)));
+    }
+
+    /**
      * MySQL and MariaDB compare ids without case in the unique index, PostgreSQL
      * does not. Ids that only differ in case are one identity on both: within a
      * package they are repeated ids, and across packages the stored row is reused
@@ -1389,8 +1450,9 @@ final class lib_test extends advanced_testcase {
         try {
             exelearning_sync_grade_items($instance->id);
             $this->fail('A failed deletion must abort the sync');
-        } catch (\RuntimeException $error) {
-            $this->assertStringContainsString('grade_update failed with status ' . GRADE_UPDATE_MULTIPLE, $error->getMessage());
+        } catch (\moodle_exception $error) {
+            // A moodle_exception, so core add_moduleinfo() undoes a half-created activity.
+            $this->assertSame('grade_update() returned ' . GRADE_UPDATE_MULTIPLE, $error->debuginfo);
         }
         $this->assertDebuggingCalled('Found more than one grade item');
         $this->assertSame(0, (int) $DB->get_field('exelearning', 'gradesyncrev', ['id' => $instance->id]));

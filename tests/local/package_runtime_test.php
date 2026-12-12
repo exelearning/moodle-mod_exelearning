@@ -255,6 +255,31 @@ final class package_runtime_test extends advanced_testcase {
     }
 
     /**
+     * A sync that fails on view leaves the revision unmarked for the next view, and the
+     * learner still gets the content.
+     */
+    public function test_self_heal_shows_content_when_the_sync_fails(): void {
+        global $DB;
+        $this->preventResetByRollback();
+        [$instance, $contextid] = $this->create_activity(false);
+        // A duplicate gradebook item makes core refuse the deletion below.
+        $items = $DB->get_records('grade_items', ['itemmodule' => 'exelearning', 'iteminstance' => $instance->id]);
+        $this->assertNotEmpty($items);
+        $duplicate = reset($items);
+        unset($duplicate->id);
+        $DB->insert_record('grade_items', $duplicate);
+        $DB->set_field('exelearning', 'gradeenabled', 0, ['id' => $instance->id]);
+        $DB->set_field('exelearning', 'gradesyncrev', 0, ['id' => $instance->id]);
+        $instance->gradesyncrev = 0;
+
+        $entry = package_manager::self_heal($contextid, $instance);
+
+        $this->assertInstanceOf(\stored_file::class, $entry);
+        $this->assertSame(0, (int) $DB->get_field('exelearning', 'gradesyncrev', ['id' => $instance->id]));
+        $this->assertDebuggingCalledCount(2);
+    }
+
+    /**
      * A corrupt stored package returns null for the "no content" branch instead of throwing.
      */
     public function test_self_heal_corrupt_package_returns_null(): void {

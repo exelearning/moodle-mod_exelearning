@@ -105,11 +105,13 @@ final class grade_item_manager {
      *
      * @param int $result Return code from grade_update().
      * @param bool $allowlocked Whether an unchanged locked column is acceptable.
-     * @throws \RuntimeException On a failed gradebook write.
+     * @throws \moodle_exception On a failed gradebook write. A moodle_exception, so
+     *     that core add_moduleinfo() undoes a half-created activity and the viewer and
+     *     editor paths, which catch it, keep the content and retry the sync later.
      */
     public static function check_result(int $result, bool $allowlocked = false): void {
         if ($result !== GRADE_UPDATE_OK && !($allowlocked && $result === GRADE_UPDATE_ITEM_LOCKED)) {
-            throw new \RuntimeException('mod_exelearning: grade_update failed with status ' . $result);
+            throw new \moodle_exception('cannotupdatemod', 'error', '', 'mod_exelearning', 'grade_update() returned ' . $result);
         }
     }
 

@@ -103,8 +103,14 @@ final class package_manager {
                 // back unrelated settings from a viewer's earlier instance snapshot.
                 self::store_and_activate_revision($contextid, $current, (int) $current->revision + 1);
                 $instance->revision = (int) $current->revision;
-                \exelearning_sync_grade_items((int) $instance->id, $contextid);
-                $instance->gradesyncrev = $instance->revision;
+                try {
+                    \exelearning_sync_grade_items((int) $instance->id, $contextid);
+                    $instance->gradesyncrev = $instance->revision;
+                } catch (\moodle_exception $e) {
+                    // The new revision is live; the sync rolled back and left it
+                    // unmarked, so the view self-heal tries again.
+                    debugging('mod_exelearning: runtime refresh could not sync grade items: ' . $e->getMessage(), DEBUG_DEVELOPER);
+                }
             } catch (\moodle_exception $e) {
                 if ($e->errorcode !== 'migrateextractfailed') {
                     throw $e;
