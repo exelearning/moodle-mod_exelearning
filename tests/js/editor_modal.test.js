@@ -76,6 +76,39 @@ it('does not let the teacher close the editor while the package uploads', async 
     expect(document.querySelector('#exeweb-editor-overlay')).not.toBeNull();
 });
 
+// fetch() resolves with the headers: what the server stored is only known from the body.
+it('keeps the editor open until the answer of the upload is read', async () => {
+    fetch.mockImplementation(() => Promise.resolve({ok: true, status: 200, json: () => new Promise(() => {})}));
+    const requestId = await start();
+    message({type: 'EXPORT_FILE', requestId, bytes: new Uint8Array([1])});
+    await flush();
+    const signal = fetch.mock.calls[0][1].signal;
+    document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));
+    await flush();
+    expect(signal.aborted).toBe(false);
+    expect(document.querySelector('#exeweb-editor-overlay')).not.toBeNull();
+});
+
+// The label of a new save may still be translating when the earlier export arrives.
+it('does not take an earlier export once the teacher saves again', async () => {
+    const requestId = await start();
+    await vi.advanceTimersByTimeAsync(120000);
+    save.click();
+    message({type: 'EXPORT_FILE', requestId, bytes: new Uint8Array([1])});
+    await flush();
+    expect(fetch).not.toHaveBeenCalled();
+});
+
+// The timeout notice may still be translating when the late export starts its upload.
+it('keeps the save locked while a late export uploads', async () => {
+    const requestId = await start();
+    vi.advanceTimersByTime(120000);
+    message({type: 'EXPORT_FILE', requestId, bytes: new Uint8Array([1])});
+    await flush();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(save.disabled).toBe(true);
+});
+
 it('keeps the new loader when the previous session finishes closing', async () => {
     await start();
     await close(true);
