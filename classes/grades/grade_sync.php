@@ -149,7 +149,10 @@ final class grade_sync {
         // the overall column in OVERALL mode (model switches create a fresh column;
         // existing visibility belongs to the teacher), and in PERITEM mode deletes any
         // overall left over from a previous sync or from the legacy hidden-stub model.
-        grade_item_manager::update_item($instance);
+        grade_item_manager::check_result(
+            grade_item_manager::update_item($instance),
+            $grademodel === EXELEARNING_GRADEMODEL_OVERALL
+        );
 
         // Detection. Only a complete reading may remove columns: a partial or failed
         // one says nothing about the iDevices it did not see.
@@ -157,42 +160,7 @@ final class grade_sync {
         $detected = (new package($elpx))->detect_gradable_idevices($complete) ?? [];
         $delta['incomplete'] = $complete ? 0 : 1;
 
-        // Group the detected iDevices by identity: an id that cannot identify a
-        // column, or that several iDevices share, registers none of them.
-        $groups = [];
-        foreach ($detected as $d) {
-            $key = self::identity((string) $d->objectid);
-            if ($key === null) {
-                $delta['unusable']++;
-                continue;
-            }
-            $groups[$key][] = $d;
-        }
-
-        // Labels shared by several columns (same page and same title, or no title and
-        // same type) get the stable itemnumber, so a teacher can tell them apart.
-        $labelcount = [];
-        $unique = [];
-        foreach ($groups as $key => $group) {
-            if (count($group) > 1) {
-                // The tracker keys every score by the id, so one column would take
-                // the score of whichever iDevice the browser reported last.
-                $delta['unusable'] += count($group);
-                continue;
-            }
-            $d = $group[0];
-            // Clamp the other package-controlled fields to their column widths, so an
-            // adversarial/overlong content.xml cannot throw a dml_write_exception
-            // mid-sync (a student-facing fatal through the view.php self-heal) (B5,
-            // DEC-34-01). pageid is char(191), idevicetype char(64).
-            $d->idevicetype = core_text::substr((string) $d->idevicetype, 0, 64);
-            $d->pageid      = ($d->pageid === null)
-                ? null
-                : core_text::substr((string) $d->pageid, 0, 191);
-            $unique[$key] = $d;
-            $label = grade_item_manager::format_name($instance, $d);
-            $labelcount[$label] = ($labelcount[$label] ?? 0) + 1;
-        }
+        [$unique, $labelcount] = self::index_detected($instance, $detected, $delta);
 
         // Existing rows, matched by the same identity. The first row of an identity
         // wins (only possible on PostgreSQL, for rows written before this rule).
@@ -317,52 +285,18 @@ final class grade_sync {
             $row->deleted = 1;
             $row->timemodified = time();
             $DB->update_record('exelearning_grade_item', $row);
-            grade_update(
-                'mod/exelearning',
-                $instance->course,
-                'mod',
-                'exelearning',
-                $instance->id,
-                (int) $row->itemnumber,
-                null,
-                ['deleted' => true]
-            );
+            grade_item_manager::sync_column($instance, (int) $row->itemnumber, ['deleted' => true]);
         }
 
         foreach ($active as $itemnumber => $name) {
-            if ($grademodel === EXELEARNING_GRADEMODEL_OVERALL) {
-                // Overall only: do not expose per-iDevice columns in the gradebook
-                // (the row is kept for the attempts report).
-                grade_update(
-                    'mod/exelearning',
-                    $instance->course,
-                    'mod',
-                    'exelearning',
-                    $instance->id,
-                    $itemnumber,
-                    null,
-                    ['deleted' => true]
-                );
-            } else {
-                // A locked column keeps its settings (GRADE_UPDATE_ITEM_LOCKED): the
-                // teacher locked it, and nothing here is worth overriding that.
-                grade_update(
-                    'mod/exelearning',
-                    $instance->course,
-                    'mod',
-                    'exelearning',
-                    $instance->id,
-                    $itemnumber,
-                    null,
-                    [
-                            'itemname'  => $name,
-                            'gradetype' => GRADE_TYPE_VALUE,
-                            'grademax'  => $instance->grademax ?? 100,
-                            'grademin'  => $instance->grademin ?? 0,
-                            'display'   => (int) ($instance->gradedisplaytype ?? GRADE_DISPLAY_TYPE_DEFAULT),
-                    ]
-                );
-            }
+            $details = $grademodel === EXELEARNING_GRADEMODEL_OVERALL ? ['deleted' => true] : [
+                'itemname' => $name,
+                'gradetype' => GRADE_TYPE_VALUE,
+                'grademax' => $instance->grademax ?? 100,
+                'grademin' => $instance->grademin ?? 0,
+                'display' => (int) ($instance->gradedisplaytype ?? GRADE_DISPLAY_TYPE_DEFAULT),
+            ];
+            grade_item_manager::sync_column($instance, $itemnumber, $details);
         }
 
         // Place the overall and every per-iDevice column under the configured grade
@@ -370,6 +304,54 @@ final class grade_sync {
         grade_item_manager::apply_category($instance);
 
         return true;
+    }
+
+    /**
+     * Index usable iDevices and count shared labels before touching the gradebook.
+     *
+     * @param stdClass $instance Activity record.
+     * @param array $detected Detected iDevices.
+     * @param array $delta Sync counters, updated for unusable identities.
+     * @return array Pair of iDevices by identity and frequencies by label.
+     */
+    private static function index_detected(stdClass $instance, array $detected, array &$delta): array {
+        // Group the detected iDevices by identity: an id that cannot identify a
+        // column, or that several iDevices share, registers none of them.
+        $groups = [];
+        foreach ($detected as $d) {
+            $key = self::identity((string) $d->objectid);
+            if ($key === null) {
+                $delta['unusable']++;
+                continue;
+            }
+            $groups[$key][] = $d;
+        }
+
+        // Labels shared by several columns (same page and same title, or no title and
+        // same type) get the stable itemnumber, so a teacher can tell them apart.
+        $labelcount = [];
+        $unique = [];
+        foreach ($groups as $key => $group) {
+            if (count($group) > 1) {
+                // The tracker keys every score by the id, so one column would take
+                // the score of whichever iDevice the browser reported last.
+                $delta['unusable'] += count($group);
+                continue;
+            }
+            $d = $group[0];
+            // Clamp the other package-controlled fields to their column widths, so an
+            // adversarial/overlong content.xml cannot throw a dml_write_exception
+            // mid-sync (a student-facing fatal through the view.php self-heal) (B5,
+            // DEC-34-01). pageid is char(191), idevicetype char(64).
+            $d->idevicetype = core_text::substr((string) $d->idevicetype, 0, 64);
+            $d->pageid      = ($d->pageid === null)
+                ? null
+                : core_text::substr((string) $d->pageid, 0, 191);
+            $unique[$key] = $d;
+            $label = grade_item_manager::format_name($instance, $d);
+            $labelcount[$label] = ($labelcount[$label] ?? 0) + 1;
+        }
+        return [$unique, $labelcount];
     }
 
     /**

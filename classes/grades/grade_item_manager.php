@@ -100,6 +100,41 @@ final class grade_item_manager {
     }
 
     /**
+     * Fail the sync transaction when core reports a write error without throwing.
+     * A teacher lock prevents settings updates by design. Deletions must succeed.
+     *
+     * @param int $result Return code from grade_update().
+     * @param bool $allowlocked Whether an unchanged locked column is acceptable.
+     * @throws \RuntimeException On a failed gradebook write.
+     */
+    public static function check_result(int $result, bool $allowlocked = false): void {
+        if ($result !== GRADE_UPDATE_OK && !($allowlocked && $result === GRADE_UPDATE_ITEM_LOCKED)) {
+            throw new \RuntimeException('mod_exelearning: grade_update failed with status ' . $result);
+        }
+    }
+
+    /**
+     * Apply a column change or abort the sync.
+     *
+     * @param stdClass $instance Activity record.
+     * @param int $itemnumber Gradebook column number.
+     * @param array $details Grade item settings or deletion flag.
+     */
+    public static function sync_column(stdClass $instance, int $itemnumber, array $details): void {
+        $result = grade_update(
+            'mod/exelearning',
+            $instance->course,
+            'mod',
+            'exelearning',
+            $instance->id,
+            $itemnumber,
+            null,
+            $details
+        );
+        self::check_result($result, empty($details['deleted']));
+    }
+
+    /**
      * Human-readable label for the gradebook column of an iDevice:
      * "activity · page · title", where the title is the one the author gave the
      * iDevice, or its translated type name when it has none (exelearning issue 2459).
@@ -179,28 +214,10 @@ final class grade_item_manager {
             $row->deleted = 1;
             $row->timemodified = time();
             $DB->update_record('exelearning_grade_item', $row);
-            grade_update(
-                'mod/exelearning',
-                $instance->course,
-                'mod',
-                'exelearning',
-                $instance->id,
-                (int) $row->itemnumber,
-                null,
-                ['deleted' => true]
-            );
+            self::sync_column($instance, (int) $row->itemnumber, ['deleted' => true]);
         }
         // Remove the overall item (itemnumber 0) too.
-        grade_update(
-            'mod/exelearning',
-            $instance->course,
-            'mod',
-            'exelearning',
-            $instance->id,
-            0,
-            null,
-            ['deleted' => true]
-        );
+        self::sync_column($instance, 0, ['deleted' => true]);
     }
 
     /**

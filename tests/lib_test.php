@@ -1369,6 +1369,32 @@ final class lib_test extends advanced_testcase {
         $this->assertSame($names, $this->gradebook_column_names($instance));
     }
 
+    /** A duplicate gradebook item makes core return GRADE_UPDATE_MULTIPLE without throwing. */
+    public function test_failed_grade_update_leaves_revision_unmarked(): void {
+        global $DB;
+        $this->preventResetByRollback();
+        $instance = $this->create_activity([
+            'packagefilepath' => $this->make_titled_package([['first', 'trueorfalse', 'First']]),
+            'grademodel' => EXELEARNING_GRADEMODEL_PERITEM,
+        ]);
+        $conditions = ['itemmodule' => 'exelearning', 'iteminstance' => $instance->id, 'itemnumber' => 1];
+        $duplicate = $DB->get_record('grade_items', $conditions, '*', MUST_EXIST);
+        unset($duplicate->id);
+        $DB->insert_record('grade_items', $duplicate);
+        $DB->set_field('exelearning', 'gradesyncrev', 0, ['id' => $instance->id]);
+        $DB->set_field('exelearning', 'gradeenabled', 0, ['id' => $instance->id]);
+
+        try {
+            exelearning_sync_grade_items($instance->id);
+            $this->fail('A failed deletion must abort the sync');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('grade_update failed with status ' . GRADE_UPDATE_MULTIPLE, $error->getMessage());
+        }
+        $this->assertDebuggingCalled('Found more than one grade item');
+        $this->assertSame(0, (int) $DB->get_field('exelearning', 'gradesyncrev', ['id' => $instance->id]));
+        $this->assertSame(0, (int) $DB->get_field('exelearning_grade_item', 'deleted', ['exelearningid' => $instance->id]));
+    }
+
     /**
      * An ungraded activity is marked as scanned too, so the view.php self-heal does
      * not take the package lock and run a sync on every visit.
