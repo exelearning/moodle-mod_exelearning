@@ -220,6 +220,16 @@ guest); anything else, including a Moodle error answered with HTTP 200, is sent 
 a few times while the learner stays on that page. The times of answers come from the
 learner's device, so none is taken as later than the server's own clock.
 
+Requests carry no order the server could check. Each iDevice result is kept by its
+`answeredat`, but the rest of a commit (the attempt's status, its CMI data, the
+resume state) is the last one processed. A commit processed after a newer one of the
+same viewer (an aborted request the server still ran, a save overtaken by the beacon
+sent on leaving) puts those back: measured, a passed attempt went back to
+`incomplete` with the older `cmi.suspend_data`, while its grade stayed at the newer
+results. A page report likewise. Making the server refuse an older commit needs a
+viewer id and a sequence number on every request, checked under the learner's lock;
+it is left for its own change.
+
 The `save_track` web service (mobile app) is unchanged: it keeps the session token
 its caller sends.
 
