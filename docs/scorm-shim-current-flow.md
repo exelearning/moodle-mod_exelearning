@@ -47,7 +47,8 @@ The iframe keeps the permissions documented in [TRACKING](TRACKING.md).
    buffered with `fetch()` and `keepalive`, a request the browser finishes
    after the page is gone. Chromium refuses a synchronous request there
    ("Synchronous XHR in page dismissal"), which is what the host used before;
-   it is kept only for a browser without `keepalive`.
+   it is kept for a browser without `keepalive`, and for a body over 60 KiB,
+   which browsers refuse to keep alive (Firefox and Safari still send it).
 5. `track.php` validates login, activity permissions and the sesskey in the JSON
    body, then calls `track::ingest()`. `save_track` uses the same ingestion service.
 6. The service acknowledges preview and ungraded activity requests without writes

@@ -52,6 +52,19 @@
     // how long after the failure each time (ms).
     var RETRIES = 3;
     var RETRY_DELAY = 5000;
+    // Bytes a request kept alive after the page is gone may carry. Browsers refuse more
+    // than 64 KiB, counted over every such request still pending: some room is left.
+    var KEEPALIVE_LIMIT = 60 * 1024;
+
+    /**
+     * Size of a string once sent as UTF-8.
+     *
+     * @param {string} text The text.
+     * @returns {number} Bytes, or an upper bound where TextEncoder is missing.
+     */
+    function byteLength(text) {
+        return typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : text.length * 3;
+    }
 
     /**
      * Coerce a payload field to a finite number.
@@ -636,10 +649,12 @@
         // an ordinary one dies with the page, so what is still buffered goes in a request
         // the browser finishes by itself. Nobody is left to read its answer: should the
         // page live on (it was only put aside), the next commit sends it all again.
+        // A body the browser would refuse to keep alive goes synchronously instead, as
+        // where keepalive is missing: Firefox and Safari still send it, Chromium cannot.
         function flush() {
-            if (keepalive) {
-                if (dirty && started) { supersede(); keepalive(trackurl, payload()); }
-                return;
+            if (keepalive && dirty && started) {
+                var body = payload();
+                if (byteLength(body) <= KEEPALIVE_LIMIT) { supersede(); keepalive(trackurl, body); return; }
             }
             if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
             send(true);

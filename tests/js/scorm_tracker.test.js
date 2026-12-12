@@ -556,6 +556,21 @@ describe('createScormApi state machine', () => {
         expect(xhr.calls).toHaveLength(0);              // no synchronous request
     });
 
+    // Browsers refuse to keep alive a body over 64 KiB, and the refusal comes too late
+    // to do anything else: such a body goes synchronously, which Firefox and Safari send.
+    it('sends a body too large to keep alive synchronously when the page is left', () => {
+        const xhr = makeXhr(200);
+        const kept = [];
+        const { api } = createScormApi(baseConfig({
+            bindUnload: true, xhrFactory: () => xhr, keepalive: (url, body) => { kept.push(body); },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '50');
+        api.LMSSetValue('cmi.core.lesson_location', 'x'.repeat(70 * 1024));
+        window.dispatchEvent(new window.Event('pagehide'));
+        expect(kept).toHaveLength(0);
+        expect(xhr.calls.some((c) => c.async === false)).toBe(true);
+    });
+
     it('sends nothing when the page is left with everything recorded', () => {
         const xhr = makeXhr(200);
         const kept = [];
