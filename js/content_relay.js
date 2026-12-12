@@ -44,9 +44,21 @@
     // How many times a save the server did not record is sent again, and after how long.
     var RETRIES = 3;
     var RETRY_DELAY = 5000;
-    // Fields of a track message that are not the commit's: how it travels, and the
-    // identity, which is the Moodle page's.
-    var NOT_SENT = { type: true, action: true, flush: true, id: true, session: true, sesskey: true };
+    // How long a save may wait for its answer before it is taken as failed: one that
+    // never answers would otherwise hold back every later save.
+    var REQUEST_TIMEOUT = 30000;
+    // The message contract. The content origin is not trusted: the package's own
+    // scripts share it with the player and can post anything the player can. A track
+    // message hands over only what the learner did, each field in its shape (an object
+    // or a list, never a string or null); track.php validates and clamps every one of
+    // them for the current user. Everything that says who and what the save is for is
+    // this page's and comes from its config: the activity (id), the Moodle-issued
+    // viewer session (session), the session key (sesskey) and the package this viewer
+    // runs (package). Whatever else a message carries is not sent; a field added to
+    // the tracker's commit must be added here, which tests/js/content_relay.test.js
+    // checks against js/scorm_tracker.js.
+    var SCORING = { cmi: 'object', itemscores: 'object', answered: 'array', answeredat: 'object' };
+    var IDENTITY = ['id', 'session', 'sesskey', 'package'];
 
     /**
      * Create and start the relay.
@@ -67,6 +79,8 @@
         var retries = RETRIES;
         // The request body not yet confirmed by the server, and the timer that sends it.
         var pending = null;
+        // The last body the server confirmed: the same data again has nothing new.
+        var confirmed = null;
         // Whether a save is waiting for its answer.
         var saving = false;
         var timer = null;
@@ -86,12 +100,26 @@
             win.setTimeout(function () { if (!ready) { showError(true); } }, ms);
         }
 
+        // A request that has not answered in time is cancelled and taken as failed.
+        // The server may still record it, later than a newer one; what each answer
+        // was given when travels with it (answeredat), and track.php keeps the later.
         function post(body) {
+            var abort = typeof win.AbortController === 'function' ? new win.AbortController() : null;
+            var limit = abort ? win.setTimeout(function () { abort.abort(); }, config.requesttimeout || REQUEST_TIMEOUT) : null;
             return fetchFn(config.trackurl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: body,
-                credentials: 'same-origin'
+                credentials: 'same-origin',
+                signal: abort ? abort.signal : undefined
+            }).then(function (response) {
+                return response.text().then(function (text) {
+                    win.clearTimeout(limit);
+                    return { response: response, text: text };
+                });
+            }, function (error) {
+                win.clearTimeout(limit);
+                throw error;
             });
         }
 
@@ -117,19 +145,20 @@
             saving = true;
             // Not kept alive: the browser refuses a kept-alive body over 64 KiB, and a
             // save cancelled by leaving the page is still pending for the beacon.
-            post(body).then(function (response) {
-                return response.text().then(function (text) {
-                    // A newer body may have arrived meanwhile; a failed one stays pending
-                    // and goes out again by itself, with the next save or when the page
-                    // is left.
-                    if (!recorded(response, text)) {
-                        retry(body);
-                    } else if (pending === body) {
+            post(body).then(function (answer) {
+                // A newer body may have arrived meanwhile; a failed one stays pending
+                // and goes out again by itself, with the next save or when the page
+                // is left.
+                if (!recorded(answer.response, answer.text)) {
+                    retry(body);
+                } else {
+                    confirmed = body;
+                    if (pending === body) {
                         pending = null;
                         retries = RETRIES;
                     }
-                    return null;
-                });
+                }
+                return null;
             }).catch(function () { retry(body); return null; }).then(function () {
                 saving = false;
                 if (pending && pending !== body && !timer) { save(); }
@@ -154,27 +183,44 @@
             touched = now;
             // The answer is read to its end, or the browser keeps the request open.
             post(JSON.stringify({ id: config.cmid, session: config.session, cmi: {}, sesskey: config.sesskey }))
-                .then(function (response) { return response.text(); })
                 .catch(function () { return null; });
         }
 
-        function track(data) {
-            if (!data.cmi || typeof data.cmi !== 'object') { return; }
-            // Every field of the commit goes, as the tracker sends it without a content
-            // domain; track.php checks them. Identity (activity, attempt, session key) is
-            // this page's. The session key goes in the body, never in the URL (SEC-04).
-            var body = {};
-            for (var key in data) {
-                if (Object.prototype.hasOwnProperty.call(data, key) && !NOT_SENT.hasOwnProperty(key)) {
-                    body[key] = data[key];
-                }
-            }
-            body.itemscores = (data.itemscores && typeof data.itemscores === 'object') ? data.itemscores : {};
-            body.answered = Array.isArray(data.answered) ? data.answered : undefined;
-            body.id = config.cmid;
-            body.session = config.session;
+        function shaped(value, shape) {
+            return shape === 'array' ? Array.isArray(value)
+                : (!!value && typeof value === 'object' && !Array.isArray(value));
+        }
+
+        // The request body for a track message, by the contract above; null when the
+        // message carries no CMI data. The session key goes in the body, never in the
+        // URL (SEC-04).
+        function commit(data) {
+            if (!shaped(data.cmi, 'object')) { return null; }
+            var body = { id: config.cmid, session: config.session };
+            Object.keys(SCORING).forEach(function (key) {
+                if (shaped(data[key], SCORING[key])) { body[key] = data[key]; }
+            });
+            body.itemscores = body.itemscores || {};
+            body.package = config.package;
             body.sesskey = config.sesskey;
-            pending = JSON.stringify(body);
+            return JSON.stringify(body);
+        }
+
+        function track(data) {
+            var body = commit(data);
+            // Already waiting to go, or what the server already has: nothing new. A
+            // timer is not set back either, so a package writing the same data over
+            // and over cannot hold a save back.
+            if (!body) { return; }
+            if (body === pending || (!pending && body === confirmed)) {
+                // Only an explicit commit sends what is waiting at once.
+                if (data.flush === true && body === pending && timer) {
+                    win.clearTimeout(timer);
+                    save();
+                }
+                return;
+            }
+            pending = body;
             // A new commit gets its own tries, whatever the earlier ones used up.
             retries = RETRIES;
             if (timer) { win.clearTimeout(timer); }
@@ -222,8 +268,15 @@
             }
         }
 
+        // Back from the back-forward cache: a beacon the browser took on leaving is no
+        // proof the server stored it, so what was still pending goes again.
+        function onShow(event) {
+            if (event && event.persisted && pending && !saving && !timer) { save(); }
+        }
+
         win.addEventListener('message', onMessage);
         win.addEventListener('pagehide', flush);
+        win.addEventListener('pageshow', onShow);
         // The iframe fires load for an error page too, so shortly after it the player
         // must have reported; the longer wait covers a host that never answers.
         doc.addEventListener('load', function (event) {
@@ -234,7 +287,7 @@
         return { onMessage: onMessage, flush: flush };
     }
 
-    var exp = { init: init };
+    var exp = { init: init, SCORING: SCORING, IDENTITY: IDENTITY };
     if (typeof module !== 'undefined' && module.exports) { module.exports = exp; }
     if (typeof window !== 'undefined') { window.exeContentRelay = exp; }
 })();

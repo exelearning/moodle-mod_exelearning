@@ -22,8 +22,9 @@
  */
 
 import '../../js/content_relay.js';
+import '../../js/scorm_tracker.js';
 
-const { init } = window.exeContentRelay;
+const { init, SCORING, IDENTITY } = window.exeContentRelay;
 const CONTENT = 'https://m0123456789abcdef0123456789abcdef01234567.content.example';
 const CONFIG = {
     iframeid: 'exelearningobject',
@@ -37,8 +38,8 @@ const CONFIG = {
 const CMI = { 'cmi.core.score.raw': '80' };
 
 /** Starts a relay on a page with the activity iframe and the hidden error notice. */
-function start({ ok = true, body = '{"ok":true}', beaconed = true } = {}) {
-    const player = {};
+function start({ ok = true, body = '{"ok":true}', beaconed = true, config = {} } = {}) {
+    const player = { postMessage: vi.fn() };
     const frame = { hidden: false, contentWindow: player };
     const notice = { hidden: true };
     const listeners = {};
@@ -50,6 +51,7 @@ function start({ ok = true, body = '{"ok":true}', beaconed = true } = {}) {
         addEventListener: (type, fn) => { listeners[type] = fn; },
         setTimeout: (fn, ms) => setTimeout(fn, ms),
         clearTimeout: (id) => clearTimeout(id),
+        AbortController,
     };
     const outcome = { ok, body };
     // What track.php answers to a recorded commit, unless the test says otherwise.
@@ -63,14 +65,17 @@ function start({ ok = true, body = '{"ok":true}', beaconed = true } = {}) {
         setRequestHeader: () => {},
         send: (data) => { sent[sent.length - 1].body = data; },
     });
-    init(CONFIG, { window: win, fetch, sendBeacon, xhr });
+    init({ ...CONFIG, ...config }, { window: win, fetch, sendBeacon, xhr });
     const message = (data, from = {}) => listeners.message({
         data,
         source: 'source' in from ? from.source : player,
         origin: 'origin' in from ? from.origin : CONTENT,
     });
-    return { frame, notice, listeners, fetch, text, sendBeacon, sent, message, outcome };
+    return { frame, notice, listeners, fetch, text, sendBeacon, sent, message, outcome, player };
 }
+
+/** The bodies of the requests made so far, decoded. */
+const bodies = (page) => page.fetch.mock.calls.map(([, request]) => JSON.parse(request.body));
 
 const track = (extra = {}) => ({ type: 'mod_exelearning', action: 'track', cmi: CMI, ...extra });
 
@@ -100,18 +105,74 @@ describe('content relay', () => {
         });
     });
 
-    it('saves every field of the commit, whatever the tracker puts in it', () => {
-        const page = start();
-        page.message(track({ flush: true, answeredat: { 'ide-q': 5 }, location: 'html/p2.html', session: 'FORGED' }));
+    // The content origin is not trusted: the package's scripts can post what the
+    // player posts. They hand over what the learner did; who and what it is for is
+    // this page's (the activity, the viewer session, the session key, the package).
+    it('sends the scoring fields of the contract and this page\'s identity, nothing else', () => {
+        const page = start({ config: { package: 'PKG' } });
+        page.message(track({
+            flush: true,
+            answeredat: { 'ide-q': 5 },
+            location: 'html/p2.html',
+            session: 'FORGED',
+            package: 'OTHER',
+            mode: 'preview',
+            sesskey: 'FORGED',
+            id: 7,
+            ...JSON.parse('{"__proto__": {"polluted": true}}'),
+        }));
         expect(JSON.parse(page.fetch.mock.calls[0][1].body)).toEqual({
             id: 42,
             session: 'tok',
             cmi: CMI,
             itemscores: {},
             answeredat: { 'ide-q': 5 },
-            location: 'html/p2.html',
+            package: 'PKG',
             sesskey: 'KEY',
         });
+        expect({}.polluted).toBeUndefined();
+    });
+
+    it.each([
+        ['CMI data as a list', { cmi: ['x'] }, null],
+        ['CMI data as a string', { cmi: 'x' }, null],
+        ['scores as a string', { itemscores: 'x' }, { itemscores: {} }],
+        ['scores as a list', { itemscores: [1] }, { itemscores: {} }],
+        ['answers as an object', { answered: { 0: 'ide-q' } }, { itemscores: {} }],
+        ['answer times as a list', { answeredat: [5] }, { itemscores: {} }],
+        ['answer times as null', { answeredat: null }, { itemscores: {} }],
+    ])('does not send %s', async (label, fields, expected) => {
+        const page = start();
+        page.message(track({ flush: true, ...fields }));
+        await vi.advanceTimersByTimeAsync(0);
+        if (expected === null) {
+            expect(page.fetch).not.toHaveBeenCalled();
+        } else {
+            expect(bodies(page)[0]).toEqual({ id: 42, session: 'tok', cmi: CMI, sesskey: 'KEY', ...expected });
+        }
+    });
+
+    // A field the tracker adds to its commit must be added to the contract, or the
+    // relay would drop it without a word.
+    it('knows every field the tracker sends', () => {
+        document.body.innerHTML = '<div class="idevice_node" id="ide-q"><button id="b">B</button></div>';
+        const frame = { contentDocument: document, addEventListener() {} };
+        const byId = document.getElementById.bind(document);
+        vi.spyOn(document, 'getElementById').mockImplementation((id) => (id === 'exelearningobject' ? frame : byId(id)));
+        // Sent without a transport, as track.php receives it.
+        let payload = null;
+        const xhr = { status: 200, open() {}, setRequestHeader() {}, send(body) { payload = JSON.parse(body); } };
+        const tracker = window.exeScormTracker.createScormApi({
+            cmid: 1, trackurl: '/t', session: 's', sesskey: 'k', bindUnload: false, xhrFactory: () => xhr,
+        });
+        tracker.noteInteraction(document.getElementById('b'));
+        tracker.api.LMSSetValue('cmi.suspend_data', '1. "Quiz"; score: 80%; weighted: 100%');
+        tracker.api.LMSSetValue('cmi.core.score.raw', '80');
+        tracker.api.LMSCommit('');
+        vi.restoreAllMocks();
+        expect(payload).not.toBeNull();
+        const known = Object.keys(SCORING).concat(IDENTITY);
+        expect(Object.keys(payload).filter((key) => !known.includes(key))).toEqual([]);
     });
 
     // After the last answer on a page nothing else writes: a failed save would wait
@@ -160,6 +221,94 @@ describe('content relay', () => {
         expect(JSON.parse(page.fetch.mock.calls[1][1].body).cmi['cmi.core.score.raw']).toBe('90');
         await vi.advanceTimersByTimeAsync(10000);
         expect(page.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('sends a newer commit once the earlier save has been read to its end', async () => {
+        const page = start();
+        let body;
+        page.text.mockImplementationOnce(() => new Promise((resolve) => { body = resolve; }));
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(0);
+        page.message(track({ flush: true, cmi: { 'cmi.core.score.raw': '90' } }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(page.fetch).toHaveBeenCalledTimes(1);
+        body('{"ok":true}');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(bodies(page).map((b) => b.cmi['cmi.core.score.raw'])).toEqual(['80', '90']);
+    });
+
+    it('does not send an older commit again when it fails after a newer one arrived', async () => {
+        const page = start();
+        let answer;
+        page.fetch.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+        page.message(track({ flush: true }));
+        page.message(track({ flush: true, cmi: { 'cmi.core.score.raw': '90' } }));
+        answer({ ok: false, text: page.text });
+        await vi.advanceTimersByTimeAsync(30000);
+        expect(bodies(page).map((b) => b.cmi['cmi.core.score.raw'])).toEqual(['80', '90']);
+    });
+
+    it('sends the same data once, however often the package writes it', async () => {
+        const page = start();
+        for (let i = 0; i < 5; i++) {
+            page.message(track());
+            await vi.advanceTimersByTimeAsync(200);
+        }
+        // Written every 200 ms, the same data does not hold the save back.
+        await vi.advanceTimersByTimeAsync(500);
+        page.message(track());
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(page.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    // A request may never answer (a proxy holding it, a network gone quiet). It is
+    // cancelled after a while and taken as failed, so later saves are not held back.
+    it('gives up on a save that never answers and sends the data again', async () => {
+        const page = start({ config: { requesttimeout: 10000 } });
+        page.fetch.mockImplementationOnce((url, request) => new Promise((resolve, reject) => {
+            request.signal.addEventListener('abort', () => reject(new Error('aborted')));
+        }));
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(9999);
+        page.message(track({ flush: true, cmi: { 'cmi.core.score.raw': '90' } }));
+        expect(page.fetch).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(bodies(page).map((b) => b.cmi['cmi.core.score.raw'])).toEqual(['80', '90']);
+    });
+
+    // Leaving the page while an older save travels: the beacon carries the newer data,
+    // and the two may reach the server in either order. Each answer carries when it
+    // was given, and track.php keeps the later one (DEC-193-01), so the newer one wins
+    // whichever arrives last.
+    it('leaves with the newer data while an older save travels, each with its answer times', async () => {
+        const page = start();
+        page.fetch.mockImplementationOnce(() => new Promise(() => {}));
+        page.message(track({ flush: true, itemscores: { 'ide-q': { scorepct: 40 } }, answeredat: { 'ide-q': 1000 } }));
+        await vi.advanceTimersByTimeAsync(0);
+        page.message(track({ itemscores: { 'ide-q': { scorepct: 90 } }, answeredat: { 'ide-q': 2000 } }));
+        page.listeners.pagehide();
+        const beacon = JSON.parse(await page.sendBeacon.mock.calls[0][1].text());
+        expect(bodies(page)[0]).toMatchObject({ itemscores: { 'ide-q': { scorepct: 40 } }, answeredat: { 'ide-q': 1000 } });
+        expect(beacon).toMatchObject({ itemscores: { 'ide-q': { scorepct: 90 } }, answeredat: { 'ide-q': 2000 } });
+    });
+
+    // A beacon the browser took is no proof that the server stored it.
+    it('sends what was pending again when the page comes back from the back-forward cache', async () => {
+        const page = start({ ok: false });
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(0);
+        page.listeners.pagehide();
+        expect(page.sendBeacon).toHaveBeenCalledTimes(1);
+        page.outcome.ok = true;
+        page.listeners.pageshow({ persisted: false });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(page.fetch).toHaveBeenCalledTimes(1);
+        page.listeners.pageshow({ persisted: true });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(page.fetch).toHaveBeenCalledTimes(2);
+        page.listeners.pagehide();
+        expect(page.sendBeacon).toHaveBeenCalledTimes(1);
     });
 
     // Browsers refuse a beacon over 64 KiB; Firefox and Safari still send a synchronous
