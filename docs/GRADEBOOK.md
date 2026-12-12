@@ -87,9 +87,16 @@ page-local index the producer emits — which collides across pages. The `exelea
   id already exists, which catches rows stored before this rule that the database compares more loosely.
 - **Scanned-revision marker.** `gradesyncrev` records the revision a sync has scanned, so the view.php self-heal does
   not rescan it on every visit. Every gradebook write of a sync and the marker commit in one transaction: a sync that
-  fails part way changes nothing and leaves the revision unmarked, so the next view or save retries it (the
+  fails part way changes nothing and leaves the revision unmarked, so a later view or save retries it. The
   self-heal and the runtime refresh log the failure and still show the content, and an editor save still succeeds,
-  since its package is stored). An unreadable package is marked like any other, since the
+  since its package is stored; a teacher who can edit the activity is warned (`gradesyncfailed`).
+  `grade_sync::sync_live()` keeps the failure time per instance and revision in the `gradesyncretry` application
+  cache, so viewers retry it only once `grade_sync::RETRY_DELAY` (five minutes) has passed instead of taking the
+  package lock on every visit; a save, a settings update, a new revision or a cache purge retries at once. Inside
+  a caller's transaction the failure is rethrown, because Moodle rolls back every level once one does. Ids that
+  differ only in case are one identity, so renaming a row to the package's spelling cannot collide on a
+  case-insensitive collation (the unique index already treats both spellings as that row) nor on PostgreSQL (the
+  exact match wins). An unreadable package is marked like any other, since the
   same revision reads the same way; the next saved revision is scanned afresh. An ungraded activity is marked too.
 - **Content-hash staleness detection (DEC-12-01)**: each row stores `contenthash` (sha1 of the iDevice content block,
   `db/install.xml:57`). An in-place options/scoring edit keeps the `objectid` but changes the hash; the sync flags it
