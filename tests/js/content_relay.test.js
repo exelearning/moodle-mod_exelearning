@@ -205,6 +205,49 @@ describe('content relay', () => {
         expect(page.fetch).toHaveBeenCalledTimes(6);
     });
 
+    // The package may commit again once the tries ran out, as when the learner presses
+    // a save button: that commit is sent, whatever the earlier ones were. Each explicit
+    // commit sends the data once more, so the requests stay as many as its commits.
+    it('sends the same data again when the package commits it once the tries ran out', async () => {
+        const page = start({ ok: false });
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(page.fetch).toHaveBeenCalledTimes(4);
+        page.message(track());
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(page.fetch).toHaveBeenCalledTimes(4);
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(page.fetch).toHaveBeenCalledTimes(5);
+        page.outcome.ok = true;
+        page.message(track({ flush: true }));
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(page.fetch).toHaveBeenCalledTimes(6);
+        // Recorded at last: nothing is left for the beacon.
+        page.listeners.pagehide();
+        expect(page.sendBeacon).not.toHaveBeenCalled();
+    });
+
+    // Reading the answer can fail after the status arrived (the connection drops). The
+    // request is over: its time limit must not cancel it later, and its failure must not
+    // touch a newer commit, which goes as soon as it is over.
+    it('ends a save whose answer could not be read, without touching a newer commit', async () => {
+        const page = start({ config: { requesttimeout: 10000 } });
+        let fail;
+        page.text.mockImplementationOnce(() => new Promise((resolve, reject) => { fail = reject; }));
+        page.message(track({ flush: true }));
+        await vi.advanceTimersByTimeAsync(0);
+        const signal = page.fetch.mock.calls[0][1].signal;
+        page.message(track({ flush: true, cmi: { 'cmi.core.score.raw': '90' } }));
+        fail(new TypeError('network error'));
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(signal.aborted).toBe(false);
+        expect(bodies(page).map((b) => b.cmi['cmi.core.score.raw'])).toEqual(['80', '90']);
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(page.fetch).toHaveBeenCalledTimes(2);
+    });
+
     // Answered in another order, an older commit would put its scores back.
     it('sends one save at a time, and then the newest one', async () => {
         const page = start();
@@ -352,6 +395,22 @@ describe('content relay', () => {
         page.message({ type: 'mod_exelearning', action: 'location', path: 'html/p2.html' });
         await vi.advanceTimersByTimeAsync(60000);
         expect(page.fetch).toHaveBeenCalledTimes(requests);
+    });
+
+    // Leaving the page cancels a location request in flight. The page may come back
+    // from the back-forward cache, its timers resumed: the page is sent again then.
+    it('sends the page again once the page comes back, when leaving it cancelled the request', async () => {
+        const page = start({ body: '{"ok":true,"noop":true,"location":"stored"}', config: { location: 'index.html' } });
+        let cancel;
+        page.fetch.mockImplementationOnce(() => new Promise((resolve, reject) => { cancel = reject; }));
+        page.message({ type: 'mod_exelearning', action: 'location', path: 'html/p2.html' });
+        page.listeners.pagehide();
+        cancel(new TypeError('Load failed'));
+        page.listeners.pageshow({ persisted: true });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(bodies(page).map((b) => b.location)).toEqual(['html/p2.html', 'html/p2.html']);
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(page.fetch).toHaveBeenCalledTimes(2);
     });
 
     // A preview, the guest and a site without resume have no page to remember.

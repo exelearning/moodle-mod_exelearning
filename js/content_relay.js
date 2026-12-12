@@ -115,11 +115,16 @@
                 credentials: 'same-origin',
                 signal: abort ? abort.signal : undefined
             }).then(function (response) {
+                // The limit covers reading the answer too: a body that stops arriving
+                // holds the request as much as a status that never comes.
                 return response.text().then(function (text) {
-                    win.clearTimeout(limit);
                     return { response: response, text: text };
                 });
+            }).then(function (answer) {
+                win.clearTimeout(limit);
+                return answer;
             }, function (error) {
+                // However the request failed, it is over: its limit must not cancel it.
                 win.clearTimeout(limit);
                 throw error;
             });
@@ -215,9 +220,11 @@
             // and over cannot hold a save back.
             if (!body) { return; }
             if (body === pending || (!pending && body === confirmed)) {
-                // Only an explicit commit sends what is waiting at once.
-                if (data.flush === true && body === pending && timer) {
-                    win.clearTimeout(timer);
+                // Only an explicit commit sends what is waiting at once, also once its
+                // tries ran out: it is sent once more, so each explicit commit adds one
+                // request at most. One already travelling is not sent twice.
+                if (data.flush === true && body === pending && !saving) {
+                    if (timer) { win.clearTimeout(timer); }
                     save();
                 }
                 return;

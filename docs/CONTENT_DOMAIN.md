@@ -253,8 +253,9 @@ the certificate and that the web server passes the host through.
   records it in the access log of the content hosts. It reveals the numeric ids of the
   user and of the activity context, and lets its holder fetch the files of that
   activity as that user until it expires. It gives no access to Moodle.
-- A failed save is sent again by the Moodle page a few times, and when the page is left;
-  the package itself is told the data was saved as soon as it is handed over. A save
+- A failed save is sent again by the Moodle page a few times, once more each time the
+  package commits it again after that, and when the page is left; the package itself
+  is told the data was saved as soon as it is handed over. A save
   that Moodle answers with an error (an expired session) counts as failed, whatever
   its status, and so does one that has not answered in 30 seconds. The Moodle page
   sends one save at a time, but the save sent when the page is left may overtake one
@@ -263,6 +264,11 @@ the certificate and that the web server passes the host through.
   data is the last one recorded, as without a content domain.
 - A beacon the browser accepted is no proof that the server stored it. When the page
   comes back from the back-forward cache, what was pending is sent again.
+- The page the learner is on goes in its own request, one at a time, so it never
+  replaces scores waiting to go. A request cancelled after 30 seconds may still be
+  stored after the newer page, which the next visit then opens one page behind:
+  requests carry no order the server could check yet. A page whose request leaving
+  cancelled is sent again if the page comes back from the back-forward cache.
 - What a package first writes while the Moodle page is being closed is not saved. The
   browser tells the Moodle page first that it is going away, and the package after it;
   by then nobody is left to receive what the package hands over. Everything written
