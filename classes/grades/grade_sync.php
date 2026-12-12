@@ -48,6 +48,9 @@ use stdClass;
  * Detects gradable iDevices and synchronises/publishes the gradebook.
  */
 final class grade_sync {
+    /** Seconds a viewer waits before retrying the failed sync of a revision. */
+    public const RETRY_DELAY = 300;
+
     /**
      * Detects gradable iDevices in the stored package and synchronises grade items.
      *
@@ -107,6 +110,68 @@ final class grade_sync {
             $transaction->rollback($e);
         }
         return $delta;
+    }
+
+    /**
+     * Syncs the grade items of a package that is already live, where a failure must
+     * not undo its save or keep its content from the learner.
+     *
+     * The failed sync rolled back and left the revision unmarked, so it runs again:
+     * at once when the activity or its package is saved again, and on a view only
+     * once {@see self::may_retry()} allows it. A teacher who can edit the activity is
+     * told the package is saved but its columns are not; the cause goes to the
+     * developer log, never to the page.
+     *
+     * @param stdClass $instance Activity row with its id and current revision.
+     * @param int $contextid Module context id.
+     * @return array|null The delta of {@see self::sync()}, or null when it failed.
+     * @throws \moodle_exception When the caller is inside a transaction: Moodle rolls
+     *         back every level when one does, so the caller cannot go on as if only
+     *         this sync had failed.
+     */
+    public static function sync_live(stdClass $instance, int $contextid): ?array {
+        global $DB;
+
+        try {
+            return self::sync((int) $instance->id, $contextid);
+        } catch (\moodle_exception $e) {
+            if ($DB->is_transaction_started()) {
+                throw $e;
+            }
+            debugging('mod_exelearning: grade items could not be synced: ' . $e->getMessage(), DEBUG_DEVELOPER);
+            \cache::make('mod_exelearning', 'gradesyncretry')->set(self::retry_key($instance), time());
+            if (has_capability('moodle/course:manageactivities', context::instance_by_id($contextid))) {
+                \core\notification::warning(get_string('gradesyncfailed', 'mod_exelearning'));
+            }
+            return null;
+        }
+    }
+
+    /**
+     * Whether a viewer may retry the sync of the instance's current revision.
+     *
+     * A failure that persists (a gradebook the sync cannot write, say) would
+     * otherwise make every view take the package lock and repeat the scan. The
+     * failure time is kept per instance and revision in an application cache, so
+     * one viewer retries per RETRY_DELAY across the site, a new revision is not
+     * held back by the failure of an older one, and a cache purge lifts the wait.
+     *
+     * @param stdClass $instance Activity row with its id and current revision.
+     * @return bool False while a recent failure of this revision waits.
+     */
+    public static function may_retry(stdClass $instance): bool {
+        $failed = \cache::make('mod_exelearning', 'gradesyncretry')->get(self::retry_key($instance));
+        return $failed === false || (int) $failed <= time() - self::RETRY_DELAY;
+    }
+
+    /**
+     * Cache key of the sync failures of an instance's current revision.
+     *
+     * @param stdClass $instance Activity row with its id and current revision.
+     * @return string The key.
+     */
+    private static function retry_key(stdClass $instance): string {
+        return (int) $instance->id . '_' . (int) $instance->revision;
     }
 
     /**

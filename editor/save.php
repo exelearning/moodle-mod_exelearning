@@ -84,19 +84,18 @@ try {
         $filename,
         $USER
     );
-    try {
-        $delta = exelearning_sync_grade_items($exelearning->id, $context->id);
+    // The package is saved and live: reporting the save as failed would be wrong. A
+    // sync that fails instead queues a warning that the columns are not updated, and
+    // leaves the revision unmarked for a later view or save to retry.
+    $delta = \mod_exelearning\grades\grade_sync::sync_live($exelearning, $context->id);
+    if ($delta !== null) {
         // If editing changed the gradable set (added/removed/edited-options) and
-        // attempts exist, warn that prior grades are not recomputed (DEC-12-01). The
-        // editor reloads view.php after a successful save (amd/src/editor_modal.js),
-        // so this queued notification surfaces there without any JS change.
+        // attempts exist, warn that prior grades are not recomputed (DEC-12-01).
         exelearning_warn_if_grades_stale($exelearning->id, $delta, $cmid);
         \mod_exelearning\grades\grade_sync::warn_about_detection($delta);
-    } catch (moodle_exception $e) {
-        // The package is saved. The sync rolled back and left the revision unmarked,
-        // so the reloaded view retries it; reporting the save as failed would be wrong.
-        debugging('mod_exelearning editor save could not sync grade items: ' . $e->getMessage(), DEBUG_DEVELOPER);
     }
+    // The editor reloads view.php after a successful save (amd/src/editor_modal.js),
+    // so these queued notifications surface there.
 
     echo json_encode([
         'success' => true,

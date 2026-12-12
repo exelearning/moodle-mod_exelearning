@@ -103,13 +103,10 @@ final class package_manager {
                 // back unrelated settings from a viewer's earlier instance snapshot.
                 self::store_and_activate_revision($contextid, $current, (int) $current->revision + 1);
                 $instance->revision = (int) $current->revision;
-                try {
-                    \exelearning_sync_grade_items((int) $instance->id, $contextid);
+                // The new revision is live whatever the sync does: one that fails
+                // leaves it unmarked for a later view or save.
+                if (\mod_exelearning\grades\grade_sync::sync_live($instance, $contextid) !== null) {
                     $instance->gradesyncrev = $instance->revision;
-                } catch (\moodle_exception $e) {
-                    // The new revision is live; the sync rolled back and left it
-                    // unmarked, so the view self-heal tries again.
-                    debugging('mod_exelearning: runtime refresh could not sync grade items: ' . $e->getMessage(), DEBUG_DEVELOPER);
                 }
             } catch (\moodle_exception $e) {
                 if ($e->errorcode !== 'migrateextractfailed') {
@@ -143,7 +140,9 @@ final class package_manager {
         $entry = $fs->get_file($contextid, 'mod_exelearning', 'content', (int) $instance->revision, '/', 'index.html') ?: null;
         // The gradesyncrev marker keeps content-only packages from being rescanned on
         // every view: grade_sync stamps max(revision, 1) once a revision is scanned.
-        $needssync = (int) $instance->gradesyncrev < max((int) $instance->revision, 1);
+        // A revision whose sync failed waits before a viewer takes the lock for it.
+        $needssync = (int) $instance->gradesyncrev < max((int) $instance->revision, 1)
+            && \mod_exelearning\grades\grade_sync::may_retry($instance);
         if (($entry && !$needssync) || !self::get_stored_package($contextid)) {
             return $entry;
         }
@@ -168,14 +167,12 @@ final class package_manager {
                     debugging('mod_exelearning: view self-heal could not extract the stored package.', DEBUG_DEVELOPER);
                 }
             }
-            if ((int) $current->gradesyncrev < max($instance->revision, 1)) {
-                try {
-                    \exelearning_sync_grade_items((int) $instance->id, $contextid);
-                } catch (\moodle_exception $e) {
-                    // The sync rolled back and left the revision unmarked, so the next
-                    // view tries again; the learner still gets the content now.
-                    debugging('mod_exelearning: view self-heal could not sync grade items: ' . $e->getMessage(), DEBUG_DEVELOPER);
-                }
+            if (
+                (int) $current->gradesyncrev < max($instance->revision, 1)
+                && \mod_exelearning\grades\grade_sync::may_retry($instance)
+            ) {
+                // The learner gets the content whatever the sync does.
+                \mod_exelearning\grades\grade_sync::sync_live($instance, $contextid);
             }
             return $entry;
         } finally {
