@@ -311,6 +311,62 @@ describe('content relay', () => {
         expect(page.sendBeacon).toHaveBeenCalledTimes(1);
     });
 
+    // The player starts the package only once it knows what the visit resumes.
+    it('tells the player what the visit resumes, and nothing that says who it is', () => {
+        const resume = { cmi: { 'cmi.suspend_data': 'S' }, itemscores: { 'ide-q': { scorepct: 80 } }, location: 'html/p2.html' };
+        const page = start({ config: { ...resume, package: 'PKG', contentbase: 'https://moodle.example/pluginfile.php/' } });
+        page.message({ type: 'mod_exelearning', action: 'ready' });
+        expect(page.player.postMessage).toHaveBeenCalledTimes(1);
+        expect(page.player.postMessage).toHaveBeenCalledWith({ type: 'mod_exelearning', action: 'init', ...resume }, CONTENT);
+        const sent = JSON.stringify(page.player.postMessage.mock.calls);
+        for (const secret of ['KEY', 'tok', 'PKG', 'pluginfile']) {
+            expect(sent).not.toContain(secret);
+        }
+    });
+
+    it('sends the page the learner moves to in its own request, one at a time', async () => {
+        const page = start({ body: '{"ok":true,"noop":true,"location":"stored"}', config: { location: 'index.html' } });
+        let answer;
+        page.fetch.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+        const locate = (path) => page.message({ type: 'mod_exelearning', action: 'location', path });
+        page.message(track());
+        locate('html/p2.html');
+        locate('html/p3.html');
+        locate('html/p4.html');
+        expect(bodies(page)).toEqual([{ id: 42, sesskey: 'KEY', cmi: {}, location: 'html/p2.html' }]);
+        answer({ ok: true, text: page.text });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(bodies(page)[1]).toEqual({ id: 42, sesskey: 'KEY', cmi: {}, location: 'html/p4.html' });
+        // The scores waiting to go are still there, and go as they would have.
+        await vi.advanceTimersByTimeAsync(500);
+        expect(bodies(page)[2]).toMatchObject({ cmi: CMI, session: 'tok' });
+        expect(page.fetch).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([
+        ['a Moodle error', '{"error":"expired","errorcode":"sessionerroruser"}', 4],
+        ['an answer that says nothing of the page', '{"ok":true,"noop":true}', 4],
+        ['a page outside the package', '{"ok":true,"noop":true,"location":"invalid"}', 1],
+    ])('sends a page again only while the answer may change: %s', async (label, body, requests) => {
+        const page = start({ body, config: { location: 'index.html' } });
+        page.message({ type: 'mod_exelearning', action: 'location', path: 'html/p2.html' });
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(page.fetch).toHaveBeenCalledTimes(requests);
+    });
+
+    // A preview, the guest and a site without resume have no page to remember.
+    it.each([
+        ['a viewer that resumes nothing', {}, 'html/p2.html'],
+        ['a path that is not a string', { location: 'index.html' }, ['html/p2.html']],
+        ['an empty path', { location: 'index.html' }, ''],
+        ['a path too long', { location: 'index.html' }, 'x'.repeat(1025)],
+    ])('sends no page for %s', async (label, config, path) => {
+        const page = start({ config });
+        page.message({ type: 'mod_exelearning', action: 'location', path });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(page.fetch).not.toHaveBeenCalled();
+    });
+
     // Browsers refuse a beacon over 64 KiB; Firefox and Safari still send a synchronous
     // request while the page is left.
     it('sends a body too large for a beacon synchronously on leaving the page', () => {

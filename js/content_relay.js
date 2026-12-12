@@ -47,6 +47,8 @@
     // How long a save may wait for its answer before it is taken as failed: one that
     // never answers would otherwise hold back every later save.
     var REQUEST_TIMEOUT = 30000;
+    // The longest package page path a location report may name.
+    var PATH_LIMIT = 1024;
     // The message contract. The content origin is not trusted: the package's own
     // scripts share it with the player and can post anything the player can. A track
     // message hands over only what the learner did, each field in its shape (an object
@@ -232,6 +234,66 @@
             }
         }
 
+        // The package page the learner is on, for their next visit (DEC-193-01). Only
+        // when this viewer resumes (its config names the page the server remembers): a
+        // preview, the guest and a site without resume send none. It goes in its own
+        // request, never in a save, so it cannot replace scores waiting to go. One at
+        // a time, so an older page never arrives after a newer one; one the server did
+        // not answer for is sent again a few times while the learner stays there.
+        var place = { path: null, busy: false, tries: 0, timer: null };
+        function locate(path) {
+            if (typeof config.location !== 'string' || typeof path !== 'string'
+                    || path === '' || path.length > PATH_LIMIT || path === place.path) {
+                return;
+            }
+            place.path = path;
+            place.tries = RETRIES;
+            if (place.timer) { win.clearTimeout(place.timer); place.timer = null; }
+            sendLocation();
+        }
+        function sendLocation() {
+            if (place.busy) { return; }
+            var path = place.path;
+            place.busy = true;
+            post(JSON.stringify({ id: config.cmid, sesskey: config.sesskey, cmi: {}, location: path }))
+                .then(function (answer) { return located(answer.response, answer.text); })
+                .catch(function () { return false; })
+                .then(function (answered) {
+                    place.busy = false;
+                    if (path !== place.path) { sendLocation(); return; }
+                    if (!answered && place.tries > 0) {
+                        place.tries--;
+                        place.timer = win.setTimeout(function () {
+                            place.timer = null;
+                            if (path === place.path) { sendLocation(); }
+                        }, config.retrydelay || RETRY_DELAY);
+                    }
+                });
+        }
+        // Whether track.php answered for the page: stored, or no retry would change
+        // its answer (not a page of the package, a preview).
+        function located(response, text) {
+            if (!response.ok) { return false; }
+            try {
+                var answer = JSON.parse(text);
+                return !!answer && ['stored', 'invalid', 'ignored'].indexOf(answer.location) !== -1;
+            } catch (e) { return false; }
+        }
+
+        // What the player needs to resume the attempt: its CMI data, the scores the
+        // server holds and the page to open. Nothing else crosses to the content
+        // origin: the session key, the viewer session and the package identity stay
+        // here and are added to every request.
+        function bootstrap(fr) {
+            fr.contentWindow.postMessage({
+                type: 'mod_exelearning',
+                action: 'init',
+                cmi: config.cmi,
+                itemscores: config.itemscores,
+                location: config.location
+            }, config.contentorigin);
+        }
+
         function onMessage(event) {
             var fr = frame();
             if (!fr || !fr.contentWindow || event.source !== fr.contentWindow
@@ -243,8 +305,11 @@
             if (data.action === 'ready') {
                 ready = true;
                 showError(false);
+                bootstrap(fr);
             } else if (data.action === 'track') {
                 track(data);
+            } else if (data.action === 'location') {
+                locate(data.path);
             } else if (data.action === 'active') {
                 touch();
             }
