@@ -53,7 +53,8 @@
     var RETRIES = 3;
     var RETRY_DELAY = 5000;
     // Bytes a request kept alive after the page is gone may carry. Browsers refuse more
-    // than 64 KiB, counted over every such request still pending: some room is left.
+    // than 64 KiB, counted over every such request still pending: a body over this limit
+    // is not even tried, and one refused under it is sent synchronously instead.
     var KEEPALIVE_LIMIT = 60 * 1024;
 
     /**
@@ -422,8 +423,8 @@
      *   - bindUnload: send what is still buffered when the page is left (default: true
      *     in a browser).
      *   - keepalive(url, body): sends a request the browser finishes after the page is
-     *     gone (default: fetch() with keepalive, where the browser has it; null to do
-     *     without).
+     *     gone and returns false when the browser refuses it (default:
+     *     navigator.sendBeacon(), where the browser has it; null to do without).
      *   - awaitInteraction: hold every commit until the learner has interacted with an
      *     iDevice (default: true; see noteInteraction()).
      *
@@ -447,13 +448,13 @@
         };
         var bindUnload = config.bindUnload !== false;
         var awaitInteraction = config.awaitInteraction !== false;
-        // A body over 64 KiB is refused by the browser; a commit is a few KiB.
+        // A beacon, unlike fetch() with keepalive, says at once whether the browser took
+        // it: a body refused because other pending requests use up the quota can still
+        // go another way.
         var keepalive = config.keepalive !== undefined ? config.keepalive
-            : (typeof fetch === 'function' && typeof Request !== 'undefined' && 'keepalive' in Request.prototype
+            : (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function'
                 ? function (url, body) {
-                    fetch(url, {
-                        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true,
-                    }).catch(function () {});
+                    return navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
                 } : null);
 
         var errCode = '0', cmi = {}, dirty = false, autoTimer = null;
@@ -606,7 +607,9 @@
                     xhr.send(body);
                     // Synchronous: the status is known now. Keep dirty on failure so
                     // the buffered score is retried instead of being silently lost.
-                    return settle(recorded(xhr), sent);
+                    var ok = settle(recorded(xhr), sent);
+                    if (!ok) { retry(); }
+                    return ok;
                 }
                 // Async: clear dirty ONLY after the server confirms it recorded the commit,
                 // and only if nothing was written meanwhile. On failure dirty stays set
@@ -624,7 +627,7 @@
                 inflight = xhr;
                 xhr.send(body);
                 return true;
-            } catch (e) { inflight = null; errCode = '101'; return false; }
+            } catch (e) { inflight = null; settle(false, sent); retry(); return false; }
         }
 
         // Autocommit: after 500 ms with no new SetValue, persist.
@@ -654,9 +657,13 @@
         function flush() {
             if (keepalive && dirty && started) {
                 var body = payload();
-                if (byteLength(body) <= KEEPALIVE_LIMIT) { supersede(); keepalive(trackurl, body); return; }
+                if (byteLength(body) <= KEEPALIVE_LIMIT) {
+                    supersede();
+                    if (keepalive(trackurl, body) !== false) { return; }
+                }
             }
             if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
+            autoTimer = null;
             send(true);
         }
 
@@ -685,7 +692,8 @@
             LMSSetValue:     function (k, v) {
                 var doc = getScoringDocument();
                 watchDocument(doc);
-                cmi[k] = String(v); dirty = true; writes++;
+                // A new write is a new commit, with its own tries should it fail.
+                cmi[k] = String(v); dirty = true; writes++; retries = RETRIES;
                 if (interactedDoc && interactedDoc === doc && SCORE_KEYS.indexOf(k) !== -1) {
                     started = true;
                     // The write answers the iDevice the learner last interacted with,
@@ -713,6 +721,7 @@
 
         function destroy() {
             if (autoTimer && clearTimeoutFn) { clearTimeoutFn(autoTimer); }
+            autoTimer = null;
         }
 
         // Persist when the page is left. pagehide, not beforeunload: it is the one every

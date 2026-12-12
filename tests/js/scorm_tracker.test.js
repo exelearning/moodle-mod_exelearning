@@ -571,6 +571,33 @@ describe('createScormApi state machine', () => {
         expect(xhr.calls.some((c) => c.async === false)).toBe(true);
     });
 
+    // The 64 KiB browsers allow are shared by every request still pending after its
+    // page: a small body can be refused too, and a beacon says so at once.
+    it('sends synchronously what the browser refused to keep alive when the page is left', () => {
+        const xhr = makeXhr(200);
+        const kept = [];
+        const { api } = createScormApi(baseConfig({
+            bindUnload: true, xhrFactory: () => xhr, keepalive: (url, body) => { kept.push(body); return false; },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '50');
+        window.dispatchEvent(new window.Event('pagehide'));
+        expect(kept).toHaveLength(1);
+        expect(xhr.calls.some((c) => c.async === false)).toBe(true);
+    });
+
+    it('keeps alive with a beacon by default', () => {
+        const beacon = vi.spyOn(navigator, 'sendBeacon').mockReturnValue(true);
+        const cfg = baseConfig({ bindUnload: true, xhrFactory: () => makeXhr(200) });
+        delete cfg.keepalive;
+        const { api } = createScormApi(cfg);
+        api.LMSSetValue('cmi.core.score.raw', '50');
+        window.dispatchEvent(new window.Event('pagehide'));
+        expect(beacon).toHaveBeenCalledWith('https://example.test/track.php', expect.any(Blob));
+        // Recorded, so the listener left behind sends nothing when the test window closes.
+        api.LMSCommit();
+        beacon.mockRestore();
+    });
+
     it('sends nothing when the page is left with everything recorded', () => {
         const xhr = makeXhr(200);
         const kept = [];
@@ -634,6 +661,55 @@ describe('createScormApi state machine', () => {
         }
         expect(failing.calls).toHaveLength(4);          // the commit and three more tries
         expect(delays).toEqual([500, 5000, 5000, 5000]);
+    });
+
+    // An explicit commit is synchronous; after it nothing else may write on the page.
+    it('sends an explicit commit the server did not record again by itself', () => {
+        let status = 200;
+        const xhrs = [];
+        const { api } = createScormApi(baseConfig({
+            xhrFactory: () => { const x = makeXhr(status); xhrs.push(x); return x; },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        let fire = scheduled; scheduled = null; fire();  // recorded
+        status = 500;
+        api.LMSSetValue('cmi.core.lesson_location', 'p2');  // nothing scheduled for it
+        expect(api.LMSCommit()).toBe('false');
+        expect(typeof scheduled).toBe('function');       // another try is due
+        status = 200;
+        fire = scheduled; scheduled = null; fire();
+        expect(xhrs).toHaveLength(3);
+        expect(api.LMSGetLastError()).toBe('0');
+    });
+
+    it('sends again by itself a commit the browser could not send', () => {
+        let broken = true;
+        const xhr = makeXhr(200);
+        const { api } = createScormApi(baseConfig({
+            xhrFactory: () => { if (broken) { throw new Error('offline'); } return xhr; },
+        }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        let fire = scheduled; scheduled = null; fire();
+        expect(api.LMSGetLastError()).toBe('101');
+        expect(typeof scheduled).toBe('function');
+        broken = false;
+        fire = scheduled; scheduled = null; fire();
+        expect(xhr.calls).toHaveLength(1);
+    });
+
+    it('gives a new write its own tries once the earlier ones ran out', () => {
+        const failing = makeXhr(500);
+        const { api } = createScormApi(baseConfig({ xhrFactory: () => failing }));
+        api.LMSSetValue('cmi.core.score.raw', '80');
+        for (let i = 0; i < 6 && scheduled; i++) {
+            const fire = scheduled;
+            scheduled = null;
+            fire();
+        }
+        expect(failing.calls).toHaveLength(4);
+        api.LMSSetValue('cmi.core.score.raw', '90');
+        const fire = scheduled; scheduled = null; fire(); // fails
+        expect(typeof scheduled).toBe('function');       // and is tried again
     });
 
     it('stops sending a commit again once it is recorded', () => {

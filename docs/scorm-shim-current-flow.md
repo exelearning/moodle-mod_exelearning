@@ -32,7 +32,8 @@ The iframe keeps the permissions documented in [TRACKING](TRACKING.md).
    on `LMSCommit` sends the buffered state immediately; a 500 ms autocommit also
    persists critical changes. A write the endpoint did not record keeps the
    buffer dirty for the next send, sets the last error to 101 and is sent again
-   by itself up to three times, five seconds apart. That is a failed HTTP
+   by itself up to three times, five seconds apart; each new write gets its own
+   three tries. That is a failed HTTP
    status, and also a 200 that is not the endpoint's own answer: Moodle reports
    a failed AJAX script (an expired session, a rejected key, a database error)
    with HTTP 200 and the error in the body, so the tracker reads the body and
@@ -44,11 +45,12 @@ The iframe keeps the permissions documented in [TRACKING](TRACKING.md).
    is aborted when the next one leaves: arriving last, it would put older
    scores back.
    When the Moodle page is left (`pagehide`) the host sends what is still
-   buffered with `fetch()` and `keepalive`, a request the browser finishes
-   after the page is gone. Chromium refuses a synchronous request there
+   buffered in a beacon (`navigator.sendBeacon()`), a request the browser
+   finishes after the page is gone. Chromium refuses a synchronous request there
    ("Synchronous XHR in page dismissal"), which is what the host used before;
-   it is kept for a browser without `keepalive`, and for a body over 60 KiB,
-   which browsers refuse to keep alive (Firefox and Safari still send it).
+   it is kept for a browser without beacons, for a body over 60 KiB, and for a
+   beacon the browser refuses (the 64 KiB it allows are shared by every pending
+   one). Firefox and Safari still send it.
 5. `track.php` validates login, activity permissions and the sesskey in the JSON
    body, then calls `track::ingest()`. `save_track` uses the same ingestion service.
 6. The service acknowledges preview and ungraded activity requests without writes
