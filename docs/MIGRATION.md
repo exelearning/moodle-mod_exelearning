@@ -147,12 +147,14 @@ Rules and limits:
   is recalculated to three: a copied 33.33333 becomes 33.333 at the first
   recalculation, with the history or without it.
 - The new activity is hidden while it is migrated and is shown, if the original is,
-  once its content, grades and attempts are in place. Learners cannot answer in it
-  meanwhile. Anyone who can see hidden activities can, though: whoever answers in it
-  during the migration keeps the attempts they made there, and their SCORM attempts
-  are not added. Each learner's history is inserted under the lock their commits
-  take, so a commit lands either before it (and is kept) or after it (numbered after
-  the history).
+  once its content, grades and attempts are in place. Learners cannot open it
+  meanwhile. Anyone who can see hidden activities can, so the activity also records
+  nothing until it is published (`exelearning.migrating`): a commit is answered
+  `migrating` (HTTP 503), and the viewer sends it again. A commit recorded before the
+  grades were copied would otherwise stay under the copied grade with an attempt that
+  does not give it, and its learner's history would be skipped. Each learner's history
+  is still inserted under the lock their commits take. A failed migration deletes an
+  activity in which nobody could record anything.
 - The source is claimed (`exelearning_migration`) before the new activity is shown,
   in one transaction: a run that loses the source to another fails with its activity
   still hidden, and an activity that could not be shown leaves the source unclaimed.

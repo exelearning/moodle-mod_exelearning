@@ -22,6 +22,7 @@ use mod_exelearning\local\attempts;
 use mod_exelearning\local\migration\grade\attempt_history_migrator;
 use mod_exelearning\local\migration\grade\overall_grade_migrator;
 use mod_exelearning\local\migration\target\activity_builder;
+use mod_exelearning\local\track;
 use mod_exelearning\tests\helper_trait;
 
 defined('MOODLE_INTERNAL') || die();
@@ -45,6 +46,7 @@ require_once($CFG->libdir . '/gradelib.php');
  * @copyright  2026 ATE (Área de Tecnología Educativa)
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_exelearning\local\migration\grade\attempt_history_migrator
+ * @covers     \mod_exelearning\local\track
  */
 final class attempt_history_migrator_test extends advanced_testcase {
     use helper_trait;
@@ -507,6 +509,52 @@ final class attempt_history_migrator_test extends advanced_testcase {
         $own = $DB->get_records('exelearning_attempt', $of + ['userid' => $early->id]);
         $this->assertSame(['live'], array_column($own, 'sessiontoken'));
         $this->assertSame(1, $DB->count_records('exelearning_attempt', $of + ['userid' => $regular->id]));
+    }
+
+    /**
+     * The new activity is hidden while it is migrated, but a user who sees hidden
+     * activities can open it. Until it is published their commits record nothing: one
+     * recorded before the grades are copied would be left under the source's grade with
+     * an attempt that does not give it, and their history skipped. Once published, the
+     * next commit is numbered after the history and graded together with it.
+     */
+    public function test_commit_waits_until_the_new_activity_is_published(): void {
+        global $DB;
+        $early = $this->create_source();
+        $this->track((int) $early->id, 1, '50', 'passed');
+        $this->source_grades([$early->id => 50.0]);
+        $courseid = (int) $this->course->id;
+        $source = $this->make_source_row([
+            'course' => $courseid, 'instanceid' => $this->sourceid,
+            'grademethod' => self::GRADEHIGHEST, 'whatgrade' => attempts::GRADE_HIGHEST,
+        ]);
+        $created = activity_builder::create_from_source($source, EXELEARNING_GRADEMODEL_OVERALL);
+        $target = $created->instance;
+        $commit = fn() => track::ingest(
+            $DB->get_record('exelearning', ['id' => $target->id], '*', MUST_EXIST),
+            $this->course,
+            $created->cm,
+            (int) $early->id,
+            ['session' => 'live', 'cmi' => [
+                'cmi.core.score.raw' => '30', 'cmi.core.score.max' => '100', 'cmi.core.lesson_status' => 'completed',
+            ]],
+            false
+        );
+        $of = ['exelearningid' => $target->id, 'userid' => $early->id];
+
+        $this->assertSame(['ok' => false, 'error' => 'migrating'], $commit());
+        overall_grade_migrator::migrate($courseid, 'mod_assign', $this->sourceid, $target);
+        $this->assertSame(['ok' => false, 'error' => 'migrating'], $commit());
+        $this->assertSame(0, $DB->count_records('exelearning_attempt', $of));
+        $this->assertSame(1, attempt_history_migrator::migrate($courseid, 'mod_assign', $source, $target));
+
+        // What publish() does, in its transaction.
+        $DB->set_field('exelearning', 'migrating', 0, ['id' => $target->id]);
+        $result = $commit();
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame(2, $result['attempt']);
+        $this->assertEqualsWithDelta(50.0, $this->target_grade($target, (int) $early->id), 0.001);
     }
 
     /**

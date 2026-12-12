@@ -121,5 +121,6 @@ final class tracking_endpoint_test extends advanced_testcase {
         $this->assertSame(200, tracking_endpoint::http_status(['ok' => false, 'error' => 'attemptdeleted']));
         $this->assertSame(409, tracking_endpoint::http_status(['ok' => false, 'error' => 'maxattemptsreached']));
         $this->assertSame(503, tracking_endpoint::http_status(['ok' => false, 'error' => 'locktimeout']));
+        $this->assertSame(503, tracking_endpoint::http_status(['ok' => false, 'error' => 'migrating']));
     }
 }

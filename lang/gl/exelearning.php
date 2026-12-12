@@ -66,6 +66,7 @@ $string['err_nocontentxml'] = '~O ficheiro subido non é un paquete eXeLearning 
 $string['error_attemptdeleted'] = '~Un profesor eliminou este intento e xa non se rexistra. Volva cargar a actividade para comezar un intento novo.';
 $string['error_locktimeout'] = '~O seu progreso non se gardou porque había outro cambio en curso nos seus intentos. Volva tentalo nuns segundos.';
 $string['error_maxattemptsreached'] = '~Acadou o número máximo de intentos para esta actividade.';
+$string['error_migrating'] = '~Esta actividade aínda se está migrando e o seu progreso non se gardou. Volva tentalo nuns segundos.';
 $string['eventactivitymigrated'] = '~Actividade migrada a eXeLearning';
 $string['eventactivityskipped'] = '~Actividade omitida durante a migración';
 $string['eventattemptcompleted'] = '~Intento completado';

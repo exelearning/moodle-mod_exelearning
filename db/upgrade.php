@@ -700,5 +700,15 @@ function xmldb_exelearning_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026120703, 'exelearning');
     }
 
+    // An activity being migrated records no tracking until it is published (DEC-194-01).
+    if ($oldversion < 2026120706) {
+        $table = new xmldb_table('exelearning');
+        $field = new xmldb_field('migrating', XMLDB_TYPE_INTEGER, '1', null, XMLDB_NOTNULL, null, '0', 'completionstatusrequired');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        upgrade_mod_savepoint(true, 2026120706, 'exelearning');
+    }
+
     return true;
 }

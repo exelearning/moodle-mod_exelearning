@@ -62,6 +62,7 @@ $string['err_nocontentxml'] = 'The uploaded file is not a valid eXeLearning pack
 $string['error_attemptdeleted'] = 'This attempt was deleted by a teacher, so it is no longer recorded. Reload the activity to start a new attempt.';
 $string['error_locktimeout'] = 'Your progress was not saved because another change to your attempts was in progress. Try again in a few seconds.';
 $string['error_maxattemptsreached'] = 'You have reached the maximum number of attempts for this activity.';
+$string['error_migrating'] = 'This activity is still being migrated, so your progress was not saved. Try again in a few seconds.';
 $string['eventactivitymigrated'] = 'Activity migrated to eXeLearning';
 $string['eventactivityskipped'] = 'Activity skipped during migration';
 $string['eventattemptcompleted'] = 'Attempt completed';

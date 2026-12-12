@@ -279,6 +279,8 @@ final class migration_service_test extends advanced_testcase {
         $sourcecm = $this->standin_cm($course->id);
         $targetcm = $this->standin_cm($course->id);
         set_coursemodule_visible($targetcm->id, 0);
+        $DB->set_field('exelearning', 'migrating', 1, ['id' => $targetcm->instance]);
+        $migrating = fn() => (int) $DB->get_field('exelearning', 'migrating', ['id' => $targetcm->instance]);
         $claim = ['sourcecomponent' => 'mod_exeweb', 'sourcecmid' => $sourcecm->id];
         $DB->insert_record('exelearning_migration', (object) ($claim + [
             'targetcmid' => 999, 'userid' => 2, 'timecreated' => 1, 'timemodified' => 1,
@@ -290,6 +292,7 @@ final class migration_service_test extends advanced_testcase {
             $this->fail('The source was claimed by another run');
         } catch (\dml_exception $e) {
             $this->assertSame(0, (int) $DB->get_field('course_modules', 'visible', ['id' => $targetcm->id]));
+            $this->assertSame(1, $migrating());
             $this->assertSame([999], array_map('intval', $DB->get_fieldset_select(
                 'exelearning_migration',
                 'targetcmid',
@@ -301,6 +304,7 @@ final class migration_service_test extends advanced_testcase {
         $DB->delete_records('exelearning_migration', $claim);
         migration_service::publish($this->make_stub([]), $source, (object) ['cm' => $targetcm]);
         $this->assertSame(1, (int) $DB->get_field('course_modules', 'visible', ['id' => $targetcm->id]));
+        $this->assertSame(0, $migrating());
         $this->assertEquals($targetcm->id, $DB->get_field('exelearning_migration', 'targetcmid', $claim));
     }
 

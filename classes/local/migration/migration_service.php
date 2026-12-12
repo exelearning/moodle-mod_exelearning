@@ -120,9 +120,11 @@ final class migration_service {
     }
 
     /**
-     * Claims the source for the target and shows the target as the source is.
+     * Claims the source for the target, lets the target record tracking and shows it as
+     * the source is.
      *
-     * Everything is in place: learners can open it, if they could open the source.
+     * Everything is in place: learners can open it, if they could open the source, and
+     * their commits are recorded from now on (track::ingest() refuses them before).
      * The mapping goes first, in the same transaction, so a run that lost the source
      * to another (its unique index) fails before anyone sees its target, and a target
      * that could not be shown leaves no mapping that would mark the source as
@@ -146,6 +148,7 @@ final class migration_service {
                 'timecreated'     => $now,
                 'timemodified'    => $now,
             ]);
+            $DB->set_field('exelearning', 'migrating', 0, ['id' => (int) $target->cm->instance]);
             activity_builder::show_as_source($target, $source);
             $transaction->allow_commit();
         } catch (\Throwable $e) {

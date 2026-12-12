@@ -86,7 +86,11 @@ Reglas:
   el mismo bloqueo que su registro (`attempts::lock_user()`): un envío entra antes, y
   se conserva, o después, numerado tras el historial. Sin él, un envío entre la lectura
   y la inserción duplicaba el número del intento, la migración fallaba y la
-  compensación borraba la actividad con ese envío.
+  compensación borraba la actividad con ese envío. Además la actividad no registra nada
+  hasta publicarse (`exelearning.migrating`, que `publish()` pone a 0 en su
+  transacción): un envío anterior a la copia de notas quedaba bajo la nota copiada con
+  un intento que no la daba, y sin su historial. El envío se responde `migrating` y el
+  visor lo reenvía.
 - La migración reclama el origen (`exelearning_migration`) antes de mostrar la
   actividad, en la misma transacción: si otra ejecución lo reclamó antes, esta falla
   con su actividad aún oculta, y una actividad que no se pudo mostrar no deja el

@@ -66,6 +66,7 @@ $string['err_nocontentxml'] = '~Igotako fitxategia ez da baliozko eXeLearning pa
 $string['error_attemptdeleted'] = '~Irakasle batek saialdi hau ezabatu du, eta jada ez da erregistratzen. Kargatu berriro jarduera saialdi berri bat hasteko.';
 $string['error_locktimeout'] = '~Zure aurrerapena ez da gorde, zure saialdietan beste aldaketa bat egiten ari zelako. Saiatu berriro segundo batzuk barru.';
 $string['error_maxattemptsreached'] = '~Jarduera honetarako gehienezko saialdi-kopurura iritsi zara.';
+$string['error_migrating'] = '~Jarduera hau oraindik migratzen ari da, eta zure aurrerapena ez da gorde. Saiatu berriro segundo batzuk barru.';
 $string['eventactivitymigrated'] = '~Jarduera eXeLearning-era migratu da';
 $string['eventactivityskipped'] = '~Jarduera baztertu da migrazioan';
 $string['eventattemptcompleted'] = '~Saialdia osatu da';

@@ -65,9 +65,12 @@ final class activity_builder {
             'module'              => $moduleid,
             'course'              => (int) $source->course,
             'section'             => (int) $source->sectionnum,
-            // Hidden until the migration is done: a learner who answered in it meanwhile
-            // would take the attempt numbers of their own history (DEC-194-01).
+            // Hidden until the migration is done, and recording nothing meanwhile even for
+            // a user who sees hidden activities (DEC-194-01): their commit would take the
+            // attempt numbers of their history and be graded over by the copied grade.
+            // publish() clears the flag.
             'visible'             => 0,
+            'migrating'           => 1,
             'visibleoncoursepage' => (int) $source->cmvisibleoncoursepage,
             'name'                => self::target_name((string) $source->name),
             'intro'               => (string) ($source->intro ?? ''),

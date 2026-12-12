@@ -29,6 +29,7 @@
         <FIELD NAME="gradesyncrev"  TYPE="int"  LENGTH="10"  NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Highest package revision already scanned for gradable iDevices. Gates the view.php self-heal so content-only packages (0 gradable iDevices) are not fully re-extracted/re-parsed on every page view."/>
         <FIELD NAME="gradecat"      TYPE="int"  LENGTH="10"  NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Gradebook category id every grade item of this activity is placed under via grade_item::set_parent; grade_update() ignores categoryid. 0 = leave at the course top category."/>
         <FIELD NAME="completionstatusrequired" TYPE="int" LENGTH="1" NOTNULL="false" SEQUENCE="false" COMMENT="Custom completion rule: required attempt status to complete the activity. NULL = rule disabled, 1 = passed, 2 = completed, 3 = passed or completed (any). Module-level (one state per module)."/>
+        <FIELD NAME="migrating"     TYPE="int"  LENGTH="1"   NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="1 while the activity is being migrated from another module and not yet published: it records no tracking meanwhile (DEC-194-01)."/>
       </FIELDS>
       <KEYS>
         <KEY NAME="primary" TYPE="primary" FIELDS="id"/>

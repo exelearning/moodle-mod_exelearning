@@ -126,6 +126,12 @@ class track {
         if (empty($exe->gradeenabled)) {
             return ['ok' => true, 'noop' => true];
         }
+        // An activity being migrated is graded by the migration until it is published
+        // (DEC-194-01): a commit recorded meanwhile would end up under a grade copied
+        // over it. Nothing is recorded and the viewer sends it again.
+        if (!empty($exe->migrating)) {
+            return ['ok' => false, 'error' => 'migrating'];
+        }
 
         // Per-iDevice routing: prefer the stable objectid map (DEC-5-01); fall back
         // to the page-local index from cmi.suspend_data only when none is supplied.

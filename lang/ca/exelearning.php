@@ -66,6 +66,7 @@ $string['err_nocontentxml'] = '~El fitxer pujat no és un paquet eXeLearning và
 $string['error_attemptdeleted'] = '~Un professor ha eliminat aquest intent i ja no es registra. Torneu a carregar l\'activitat per començar un intent nou.';
 $string['error_locktimeout'] = '~El vostre progrés no s\'ha desat perquè s\'estava fent un altre canvi en els vostres intents. Torneu-ho a provar d\'aquí a uns segons.';
 $string['error_maxattemptsreached'] = '~Heu arribat al nombre màxim d\'intents per a aquesta activitat.';
+$string['error_migrating'] = '~Aquesta activitat encara s\'està migrant i el vostre progrés no s\'ha desat. Torneu-ho a provar d\'aquí a uns segons.';
 $string['eventactivitymigrated'] = '~Activitat migrada a eXeLearning';
 $string['eventactivityskipped'] = '~Activitat omesa durant la migració';
 $string['eventattemptcompleted'] = '~Intent completat';
