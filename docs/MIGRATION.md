@@ -148,9 +148,14 @@ Rules and limits:
   recalculation, with the history or without it.
 - The new activity is hidden while it is migrated and is shown, if the original is,
   once its content, grades and attempts are in place. Learners cannot answer in it
-  meanwhile. Anyone who can see hidden activities and answers in it during the
-  migration keeps the attempts they made there, and their SCORM attempts are not
-  added.
+  meanwhile. Anyone who can see hidden activities can, though: whoever answers in it
+  during the migration keeps the attempts they made there, and their SCORM attempts
+  are not added. Each learner's history is inserted under the lock their commits
+  take, so a commit lands either before it (and is kept) or after it (numbered after
+  the history).
+- The source is claimed (`exelearning_migration`) before the new activity is shown,
+  in one transaction: a run that loses the source to another fails with its activity
+  still hidden, and an activity that could not be shown leaves the source unclaimed.
 - An attempt that reported no score is not migrated. `mod_exescorm` does not count it
   either when it averages.
 - Only SCORM 1.2 tracking of packages with **one SCO**, which is what eXeLearning

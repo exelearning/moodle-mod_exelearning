@@ -81,7 +81,16 @@ Reglas:
 - La actividad nueva se crea oculta y se muestra, si el origen lo está, cuando ya tiene
   contenido, notas e intentos. Así un alumno no puede responder en ella mientras se
   migra. Quien pueda ver actividades ocultas y ya tenga intentos en ella se deja como
-  está: sus intentos SCORM ocuparían los mismos números.
+  está: sus intentos SCORM ocuparían los mismos números. Ocultarla no impide responder
+  a quien ve lo oculto, así que la comprobación y la inserción de cada alumno van bajo
+  el mismo bloqueo que su registro (`attempts::lock_user()`): un envío entra antes, y
+  se conserva, o después, numerado tras el historial. Sin él, un envío entre la lectura
+  y la inserción duplicaba el número del intento, la migración fallaba y la
+  compensación borraba la actividad con ese envío.
+- La migración reclama el origen (`exelearning_migration`) antes de mostrar la
+  actividad, en la misma transacción: si otra ejecución lo reclamó antes, esta falla
+  con su actividad aún oculta, y una actividad que no se pudo mostrar no deja el
+  origen marcado como migrado.
 - La actividad de origen no se toca.
 
 ## Alternativas descartadas
