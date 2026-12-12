@@ -1,0 +1,20 @@
+{
+  "killed": [
+    {
+      "processOutput": "Moodle 5.0.12 (Build: 20261112), 2d62d8b15891ee5c491e89713e079d96e47c918f\nPhp: 8.3.37, pgsql: 16.16 (Debian 16.16-1.pgdg13+1), OS: Linux 6.8.0-1073-azure x86_64\nPHPUnit 11.5.55 by Sebastian Bergmann and contributors.\n\nRuntime:       PHP 8.3.37\nConfiguration: /home/runner/work/moodle-mod_exelearning/moodle-mod_exelearning/moodle/mod/exelearning/build/infection/tmp/infection/phpunitConfiguration.7d82fe2bb982307472af5cb7778673a4.infection.xml\n\nF\n\nTime: 00:00.586, Memory: 70.50 MB\n\nThere was 1 failure:\n\n1) mod_exelearning\\grademodel_test::test_recalculate_user_grades_overall\nFailed asserting that 0.0 matches expected 90.0.\n\n/home/runner/work/moodle-mod_exelearning/moodle-mod_exelearning/moodle/mod/exelearning/tests/grademodel_test.php:275\n\nFAILURES!\nTests: 1, Assertions: 1, Failures: 1, PHPUnit Deprecations: 11."
+    },
+    {
+      "processOutput": "Moodle 5.0.12 (Build: 20261112), 2d62d8b15891ee5c491e89713e079d96e47c918f\nPhp: 8.3.37, pgsql: 16.16 (Debian 16.16-1.pgdg13+1), OS: Linux 6.8.0-1073-azure x86_64\nPHPUnit 11.5.55 by Sebastian Bergmann and contributors.\n\nRuntime:       PHP 8.3.37\nConfiguration: /home/runner/work/moodle-mod_exelearning/moodle-mod_exelearning/moodle/mod/exelearning/build/infection/tmp/infection/phpunitConfiguration.b4e9c8f98a07ae629f703316003b26cb.infection.xml\n\nE\n\nTime: 00:00.583, Memory: 70.50 MB\n\nThere was 1 error:\n\n1) mod_exelearning\\grademodel_test::test_recalculate_user_grades_overall\nError: Call to protected method mod_exelearning\\grades\\grade_recalculator::recalculate_user() from global scope\n\n/home/runner/work/moodle-mod_exelearning/moodle-mod_exelearning/moodle/mod/exelearning/lib.php:825\n/home/runner/work/moodle-mod_exelearning/moodle-mod_exelearning/moodle/mod/exelearning/tests/grademodel_test.php:264\n\nERRORS!\nTests: 1, Assertions: 0, Errors: 1, PHPUnit Deprecations: 11."
+    },
+    {
+      "processOutput": "PHPUnit 11.5.55 by Sebastian Bergmann and contributors.\n\nE\n\nThere was 1 error:\n\n1) mod_exelearning\\foo_test::test_bar\nThere was 1 failure:\n\nERRORS!\nTests: 1, Assertions: 0, Errors: 1.\n"
+    },
+    {
+      "processOutput": "PHP Fatal error:  Allowed memory size of 134217728 bytes exhausted (tried to allocate 20480 bytes) in /var/www/html/lib/dml/moodle_database.php on line 1250\n"
+    },
+    {
+      "processOutput": ""
+    },
+    {}
+  ]
+}
