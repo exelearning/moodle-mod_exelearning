@@ -76,16 +76,16 @@ jobs:
             for e in $excludes; do case "${1#classes/*/}" in *"$e"*) return 1 ;; esac; done
           }
           # Every file Infection mutates must be in a shard, or a full run
-          # would skip it.
+          # would skip it: one no shard names yet (a class added later) goes
+          # in a shard of its own, until it is placed in one of the above.
           sharded=$(jq -r '.[].paths' <<< "$shards")
-          unsharded=0
+          others=
           for f in $(git ls-files 'classes/completion/*.php' 'classes/grades/*.php' 'classes/local/*.php'); do
             mutated "$f" || continue
             for p in $sharded; do case "$f" in "$p" | "$p"/*) continue 2 ;; esac; done
-            echo "::error file=$f::Infection mutates this file, but no shard of the full run includes it."
-            unsharded=1
+            others="$others $f"
           done
-          [ "$unsharded" = 0 ] || exit 1
+          [ -z "$others" ] || shards=$(jq -c --arg paths "${others# }" '. + [{name: "other", paths: $paths}]' <<< "$shards")
 
           smoke=true
           if [ "$EVENT" = "pull_request" ]; then

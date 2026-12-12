@@ -219,9 +219,10 @@ which shards run:
   which shows the tests run the mutated code.
 - **Manual dispatch** without paths mutates the whole scope in five parallel
   shards (grading, tracking, package, manifest, migration). The shards are
-  defined in the first job, which fails when a file that `infection.json5`
-  mutates belongs to none of them, so a new class cannot silently drop out of
-  a full run. A manual run with a space-separated list of paths runs only
+  defined in the first job; a file that `infection.json5` mutates and none of
+  them names (a class added later) runs in an `other` shard, so a new class
+  cannot silently drop out of a full run. Move it to a named shard when that
+  one grows. A manual run with a space-separated list of paths runs only
   those; they must be plain relative paths that exist. There is no scheduled run: code
   only reaches `main` through pull requests, which are already mutated, so a
   full run is worth its cost only to take a new baseline.
