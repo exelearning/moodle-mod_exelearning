@@ -5,10 +5,13 @@
   "description": "JavaScript unit tests (Vitest) for the mod_exelearning SCORM tracker.",
   "license": "GPL-3.0-or-later",
   "scripts": {
+    "test:mutation:js": "stryker run",
     "test:js": "vitest run",
     "test:js:coverage": "vitest run --coverage"
   },
   "devDependencies": {
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
     "@vitest/coverage-v8": "^5.1.2",
     "happy-dom": "^21.0.4",
     "vitest": "^5.0.0"

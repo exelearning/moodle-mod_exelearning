@@ -61,3 +61,21 @@ it('keeps the new loader when the previous session finishes closing', async () =
     await vi.advanceTimersByTimeAsync(1500);
     expect(document.querySelector('#exeweb-loading-modal.is-visible')).not.toBeNull();
 });
+
+it('stops the export timer during a slow upload', async () => {
+    const requestId = await start();
+    message({type: 'EXPORT_FILE', requestId, bytes: new Uint8Array([1])});
+    await vi.advanceTimersByTimeAsync(120001);
+    expect(save.disabled).toBe(true);
+    expect(document.querySelector('[role="alert"]').hidden).toBe(true);
+});
+
+it('reports an editor export error without starting an upload', async () => {
+    const requestId = await start();
+    message({type: 'REQUEST_EXPORT_ERROR', requestId, error: 'Export rejected'});
+    await flush();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(save.disabled).toBe(false);
+    expect(document.querySelector('[role="alert"]').hidden).toBe(false);
+    expect(document.querySelector('[role="alert"]').textContent).toBe('Export rejected');
+});
