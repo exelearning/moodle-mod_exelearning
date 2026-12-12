@@ -284,6 +284,29 @@ final class resume {
     }
 
     /**
+     * Forgets the state of an attempt a teacher deleted; where the learner left off stays.
+     *
+     * The learner's next attempt takes the number of the deleted one when that was their
+     * latest. Left in place, the marker of an attempt given up (a negative number, see
+     * forget_attempt()) would make save_state() ignore that new attempt for good, and
+     * the state of a deleted unfinished one would describe an attempt that is gone.
+     *
+     * @param int $exelearningid The activity instance id.
+     * @param int $userid The learner.
+     * @param int $attempt The attempt deleted.
+     * @return void
+     */
+    public static function attempt_deleted(int $exelearningid, int $userid, int $attempt): void {
+        global $DB;
+        $DB->execute(
+            'UPDATE {exelearning_resume}
+                SET attempt = 0, packagehash = NULL, suspenddata = NULL, itemscores = NULL, timemodified = ?
+              WHERE exelearningid = ? AND userid = ? AND (attempt = ? OR attempt = ?)',
+            [time(), $exelearningid, $userid, $attempt, -$attempt]
+        );
+    }
+
+    /**
      * Returns the attempt a learner's next visit continues, if there is one.
      *
      * A visit continues the learner's latest attempt while that attempt is unfinished.

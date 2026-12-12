@@ -500,6 +500,29 @@ final class resume_test extends advanced_testcase {
     }
 
     /**
+     * When a teacher deletes the attempt a learner gave up, the learner's next attempt
+     * takes its number, and it is continued like any other.
+     */
+    public function test_attempt_taking_the_number_of_a_deleted_one_is_continued(): void {
+        global $DB;
+        $activity = $this->create_activity();
+        [$instance, , , $student] = $activity;
+        $this->commit($activity, 'visit1', [self::FIRST => 40], 'incomplete');
+        $this->assertTrue(resume::forget_attempt($instance, (int) $student->id));
+        // What report.php does when the teacher deletes attempt 1.
+        $DB->delete_records('exelearning_attempt', [
+            'exelearningid' => $instance->id, 'userid' => $student->id, 'attempt' => 1,
+        ]);
+        resume::attempt_deleted((int) $instance->id, (int) $student->id, 1);
+
+        $this->commit($activity, 'visit2', [self::FIRST => 10], 'incomplete');
+
+        $open = resume::open_attempt($instance, (int) $student->id);
+        $this->assertSame(1, $open->attempt);
+        $this->assertSame('visit2', $open->sessiontoken);
+    }
+
+    /**
      * Commits what a viewer holds the way the tracker does: the results by objectid, the
      * iDevices answered in the viewer and when each of those got its result.
      *
