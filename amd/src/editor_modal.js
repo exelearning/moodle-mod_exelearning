@@ -325,12 +325,19 @@ const uploadExportedFile = async(payload) => {
     formData.append('cmid', String(session.cmid));
     formData.append('sesskey', session.sesskey);
 
-    const response = await fetch(session.saveUrl, {
-        method: 'POST',
-        signal: current.controller.signal,
-        body: formData,
-        credentials: 'include',
-    });
+    // While the package travels, a close by the teacher waits (see close()).
+    current.uploading = true;
+    let response;
+    try {
+        response = await fetch(session.saveUrl, {
+            method: 'POST',
+            signal: current.controller.signal,
+            body: formData,
+            credentials: 'include',
+        });
+    } finally {
+        current.uploading = false;
+    }
 
     // A non-JSON body (e.g. a web server 413 page when the package exceeds
     // post_max_size) is a failure too, not an unreported SyntaxError.
@@ -427,7 +434,8 @@ const requestExport = async() => {
     }
     current.requestId = nextRequestId('export');
     current.timer = setTimeout(() => {
-        current.requestId = null;
+        // The request stays answerable: a slow export that still arrives is uploaded,
+        // unless a new save request has replaced it.
         handleSaveFailure(new Error('Export timed out'));
     }, 120000);
 
@@ -511,6 +519,14 @@ const handleBridgeMessage = async(event) => {
                 await handleSaveFailure(data.error);
                 return;
             }
+            if (!isSaving) {
+                // The export outlived its timeout: lock the save again for the upload.
+                showSaveError('');
+                await setSavingState(true);
+                if (session !== current) {
+                    return;
+                }
+            }
             try {
                 await uploadExportedFile(data);
             } catch (error) {
@@ -554,6 +570,12 @@ export const close = async(skipConfirm) => {
         return;
     }
     const current = session;
+    // Closing would abort an upload the server may already have stored, and the page
+    // would not reload to show it. A close by the teacher waits for the answer;
+    // close(true) is the teardown after it.
+    if (!skipConfirm && current.uploading) {
+        return;
+    }
     if (!skipConfirm) {
         const shouldCancel = await checkUnsavedChanges();
         if (shouldCancel || session !== current) {
