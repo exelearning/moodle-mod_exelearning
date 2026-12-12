@@ -211,10 +211,35 @@ the certificate and that the web server passes the host through.
   origin, which frames the package. The SCORM 1.2 runtime of the package finds its
   `API` there, as it found it in the Moodle page before, and the tracker reads the
   package document there. Nothing in the package changes.
-- **Saving grades.** The player page posts every field of the commit to the Moodle
-  page, which adds the identity (activity, attempt, session key). That page accepts a message only from the activity iframe and only from the activity's
+- **Saving grades.** The player page posts the commit to the Moodle page, which
+  accepts a message only from the activity iframe and only from the activity's
   content origin, and makes the `track.php` request itself, so the session key never
-  leaves Moodle. The server validates the data exactly as before.
+  leaves Moodle. The content origin is not trusted, since the package's own scripts
+  share it with the player, so the Moodle page sends only what an explicit contract
+  names (`js/content_relay.js`):
+
+  | Part | Fields | From |
+  |---|---|---|
+  | What the learner did | `cmi`, `itemscores`, `answeredat` (objects), `answered` (a list) | the message; any other shape is not sent |
+  | Who and what it is for | `id` (activity), `session` (Moodle-issued viewer session), `sesskey`, `package` (the package this viewer runs) | the Moodle page only |
+  | How it travels | `flush` (save at once) | the message; not sent |
+  | Where the learner is | `location`, in its own request | a separate `location` message |
+
+  Any other field of a message is not sent. A test fails when the tracker's commit
+  carries a field the contract does not name, so a protocol change is a decision and
+  not a silent loss. The server validates and clamps every field exactly as before:
+  the contract keeps the content origin from speaking for another activity, viewer,
+  mode or package, and is no substitute for that validation.
+- **Resuming an attempt.** When the visit continues an unfinished attempt, the
+  Moodle page answers the player's "ready" with what the attempt holds: its CMI data,
+  the scores the server keeps and the page the learner was on. The player accepts that
+  answer only from its parent window and the Moodle origin, and loads the package on
+  that page (a deep link to an iDevice opens the front page). The viewer session, the
+  session key and the package identity stay in the Moodle page, which adds them to
+  every request. The player reports each package page the learner moves to; the
+  Moodle page sends it in its own request, one at a time, never inside a save, so a
+  page never replaces scores waiting to go. A preview, the guest and a visit that
+  resumes nothing get no data and report no page.
 - **Keeping the session alive.** The requests for the package no longer carry the
   session cookie, so they no longer renew the Moodle session. The player page reports
   each package page that loads, and the Moodle page renews the session on that news,
@@ -231,7 +256,13 @@ the certificate and that the web server passes the host through.
 - A failed save is sent again by the Moodle page a few times, and when the page is left;
   the package itself is told the data was saved as soon as it is handed over. A save
   that Moodle answers with an error (an expired session) counts as failed, whatever
-  its status.
+  its status, and so does one that has not answered in 30 seconds. The Moodle page
+  sends one save at a time, but the save sent when the page is left may overtake one
+  still travelling, and a cancelled request may still be recorded later. Each answer
+  carries when it was given, and the server keeps the later one; the rest of the CMI
+  data is the last one recorded, as without a content domain.
+- A beacon the browser accepted is no proof that the server stored it. When the page
+  comes back from the back-forward cache, what was pending is sent again.
 - What a package first writes while the Moodle page is being closed is not saved. The
   browser tells the Moodle page first that it is going away, and the package after it;
   by then nobody is left to receive what the package hands over. Everything written
@@ -261,3 +292,7 @@ the certificate and that the web server passes the host through.
   cannot list its allowed ancestors and does not restrict them.
 - Browsers may keep package files they cached from the Moodle origin before the
   content domain was set, for as long as `filelifetime` allows.
+- Package files are cached by the browser that fetched them for `filelifetime`, or
+  until the token expires if that is sooner. A user who loses access to the activity
+  cannot open the player again (it is never cached), but that browser may still show
+  the files it cached until then.
