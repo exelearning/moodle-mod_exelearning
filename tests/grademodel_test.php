@@ -308,4 +308,50 @@ final class grademodel_test extends advanced_testcase {
         $grade = $grades->items[0]->grades[$student->id]->grade;
         $this->assertEqualsWithDelta(70.0, (float) $grade, 0.0001);
     }
+
+    /**
+     * Recalculating an OVERALL activity publishes only the overall column: the
+     * package's iDevice rows stay in exelearning_grade_item, but must not come back
+     * as per-iDevice gradebook columns (DEC-0-08), even when a learner has per-item
+     * attempts.
+     */
+    public function test_recalculate_overall_creates_no_per_idevice_columns(): void {
+        $instance = $this->create_activity(['grademodel' => EXELEARNING_GRADEMODEL_OVERALL]);
+        $student = $this->getDataGenerator()->create_user();
+        $this->getDataGenerator()->enrol_user($student->id, $instance->course, 'student');
+        attempts::record_item($instance->id, $student->id, 1, 1, 5, 10, 'completed', 's1');
+        attempts::record_item($instance->id, $student->id, 1, 0, 5, 10, 'completed', 's1');
+
+        exelearning_recalculate_user_grades($instance, $student->id);
+
+        $this->assertInstanceOf(grade_item::class, $this->fetch_item($instance, 0));
+        $this->assertFalse($this->fetch_item($instance, 1));
+        $this->assertFalse($this->fetch_item($instance, 2));
+    }
+
+    /**
+     * Recalculation reads the iDevice list of its own activity only: an iDevice of
+     * another activity in the same course must not become a gradebook column here.
+     */
+    public function test_recalculate_ignores_other_activities_idevices(): void {
+        global $DB;
+        $instance = $this->create_activity(['grademodel' => EXELEARNING_GRADEMODEL_PERITEM]);
+        /** @var \mod_exelearning_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('mod_exelearning');
+        $other = $generator->create_instance(['course' => $instance->course]);
+        $DB->insert_record('exelearning_grade_item', (object) [
+            'exelearningid' => $other->id,
+            'itemnumber'    => 7,
+            'objectid'      => 'other-idevice',
+            'idevicetype'   => 'form',
+            'name'          => 'Other activity iDevice',
+        ]);
+        $student = $this->getDataGenerator()->create_user();
+        $this->getDataGenerator()->enrol_user($student->id, $instance->course, 'student');
+
+        exelearning_recalculate_user_grades($instance, $student->id);
+
+        $this->assertFalse($this->fetch_item($instance, 7));
+        $this->assertInstanceOf(grade_item::class, $this->fetch_item($instance, 1));
+    }
 }
