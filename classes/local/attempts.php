@@ -292,6 +292,65 @@ class attempts {
     }
 
     /**
+     * Takes the lock that serialises what changes a learner's attempts in an activity.
+     *
+     * A commit (track::ingest()), deleting an attempt and giving one up all read and
+     * write the learner's attempts and resume state; under this lock none of them
+     * runs in the middle of another.
+     *
+     * @param int $exelearningid The activity instance id.
+     * @param int $userid The learner.
+     * @return \core\lock\lock|null The lock, or null when it stayed held for the whole wait.
+     */
+    public static function lock_user(int $exelearningid, int $userid): ?\core\lock\lock {
+        $factory = \core\lock\lock_config::get_lock_factory('mod_exelearning');
+        return $factory->get_lock('ingest_' . $exelearningid . '_' . $userid, 5) ?: null;
+    }
+
+    /**
+     * Deletes one attempt of a learner, as the attempts report does.
+     *
+     * Under the learner's lock, so no commit writes to the attempt while it goes. Its
+     * session tokens are revoked (resume::attempt_deleted()): a viewer still open on it
+     * would otherwise record it again with everything it holds. The grades are
+     * recalculated in the same transaction: a gradebook left with the deleted
+     * attempt's grade would be wrong.
+     *
+     * @param \stdClass $exe The exelearning instance record.
+     * @param int $userid The learner.
+     * @param int $attempt The attempt number.
+     * @return void
+     * @throws \moodle_exception locktimeout when the learner's lock stays held.
+     */
+    public static function delete_attempt(\stdClass $exe, int $userid, int $attempt): void {
+        global $DB;
+        $lock = self::lock_user((int) $exe->id, $userid);
+        if (!$lock) {
+            throw new \moodle_exception('locktimeout');
+        }
+        try {
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                $key = ['exelearningid' => $exe->id, 'userid' => $userid, 'attempt' => $attempt];
+                $tokens = $DB->get_fieldset_select(
+                    'exelearning_attempt',
+                    'DISTINCT sessiontoken',
+                    'exelearningid = :exelearningid AND userid = :userid AND attempt = :attempt',
+                    $key
+                );
+                $DB->delete_records('exelearning_attempt', $key);
+                resume::attempt_deleted((int) $exe->id, $userid, $attempt, $tokens);
+                exelearning_recalculate_user_grades($exe, $userid);
+                $transaction->allow_commit();
+            } catch (\Throwable $e) {
+                $transaction->rollback($e);
+            }
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
      * Resolve the attempt number for a page-load session.
      *
      * All auto-commits of the same page view share one $sessiontoken, so they

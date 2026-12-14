@@ -69,15 +69,31 @@ if (!isset($payload['cmi']) || !is_array($payload['cmi'])) {
     throw new \moodle_exception('invalidparameter', 'error');
 }
 
+// The learner moved to another page of the package: remember it for their next visit
+// (DEC-193-01). A preview leaves no trace, like the rest of the tracking (DEC-0-06), and
+// the guest account is shared. The answer says what became of it.
+$location = \mod_exelearning\local\tracking_endpoint::store_location(
+    $exelearning,
+    $context,
+    (int) $USER->id,
+    $payload,
+    $ispreview
+);
+
 // All scoring logic (normalisation, objectid routing, server-side overall
 // recompute, attempt cap and completion) lives in the shared, unit-tested
 // ingest() so the web and web-service paths cannot diverge.
 $result = \mod_exelearning\local\track::ingest($exelearning, $course, $cm, $USER->id, $payload, $ispreview);
 
-// The attempt cap is a conflict, not a server error: signal it with HTTP 409 as
-// the client shim expects (the JSON body carries the details either way).
-if (!empty($result['error']) && $result['error'] === 'maxattemptsreached') {
-    http_response_code(409);
+// The JSON body carries the details either way; the status says whether to send again.
+$status = \mod_exelearning\local\tracking_endpoint::http_status($result);
+if ($status === 503) {
+    header('Retry-After: 5');
+}
+http_response_code($status);
+
+if ($location !== null) {
+    $result['location'] = $location;
 }
 
 echo json_encode($result);

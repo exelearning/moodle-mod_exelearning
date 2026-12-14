@@ -164,7 +164,12 @@ class save_track extends external_api {
             'status'  => new external_value(PARAM_BOOL, 'Whether the submission was graded'),
             'attempt' => new external_value(PARAM_INT, 'Attempt number written (0 when rejected)'),
             'score'   => new external_value(PARAM_FLOAT, 'Server-side overall grade after aggregation'),
-            'warnings' => new external_warnings(),
+            'warnings' => new external_warnings(
+                'item',
+                'item id',
+                'maxattemptsreached or attemptdeleted: the submission is refused for good; '
+                    . 'locktimeout: nothing was recorded, send the same submission again'
+            ),
         ]);
     }
 }

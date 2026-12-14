@@ -78,12 +78,22 @@ class backup_exelearning_activity_structure_step extends backup_activity_structu
             'scaledscore', 'status', 'gradable', 'sessiontoken', 'timecreated', 'timemodified',
         ]);
 
+        // Where each learner left off (DEC-193-01). It travels with the attempts: without
+        // it a restored unfinished attempt could not be continued.
+        $resumes = new backup_nested_element('resumes');
+        $resume = new backup_nested_element('resume', ['id'], [
+            'userid', 'location', 'attempt', 'packagehash', 'suspenddata', 'itemscores', 'timemodified',
+        ]);
+
         // Build the tree.
         $exelearning->add_child($gradeitems);
         $gradeitems->add_child($gradeitem);
 
         $exelearning->add_child($attempts);
         $attempts->add_child($attempt);
+
+        $exelearning->add_child($resumes);
+        $resumes->add_child($resume);
 
         // Define sources.
         $exelearning->set_source_table('exelearning', ['id' => backup::VAR_ACTIVITYID]);
@@ -101,11 +111,16 @@ class backup_exelearning_activity_structure_step extends backup_activity_structu
                 'exelearning_attempt',
                 ['exelearningid' => backup::VAR_PARENTID]
             );
+            $resume->set_source_table(
+                'exelearning_resume',
+                ['exelearningid' => backup::VAR_PARENTID]
+            );
         }
 
         // Define id annotations.
         $exelearning->annotate_ids('user', 'usermodified');
         $attempt->annotate_ids('user', 'userid');
+        $resume->annotate_ids('user', 'userid');
 
         // Define file annotations.
         $exelearning->annotate_files('mod_exelearning', 'intro', null);

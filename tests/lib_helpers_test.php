@@ -66,15 +66,24 @@ final class lib_helpers_test extends advanced_testcase {
         $student = $this->getDataGenerator()->create_user();
         local\attempts::record_item($instance->id, $student->id, 1, 1, 80.0, 100.0, 'completed', 'sess');
         $this->assertSame(1, $DB->count_records('exelearning_attempt', ['exelearningid' => $instance->id]));
+        $DB->insert_record('exelearning_resume', (object) [
+            'exelearningid' => $instance->id,
+            'userid'        => $student->id,
+            'location'      => 'index.html',
+            'timemodified'  => time(),
+        ]);
 
         // Without the reset flag it is a no-op.
         $this->assertSame([], exelearning_reset_userdata((object) ['courseid' => $course->id]));
         $this->assertSame(1, $DB->count_records('exelearning_attempt', ['exelearningid' => $instance->id]));
+        $this->assertSame(1, $DB->count_records('exelearning_resume', ['exelearningid' => $instance->id]));
 
-        // With the flag, attempts are cleared.
+        // With the flag, attempts are cleared, and so is where each learner left off:
+        // a reset course starts every learner from the front page with nothing to continue.
         $status = exelearning_reset_userdata((object) ['courseid' => $course->id, 'reset_exelearning' => 1]);
         $this->assertNotEmpty($status);
         $this->assertSame(0, $DB->count_records('exelearning_attempt', ['exelearningid' => $instance->id]));
+        $this->assertSame(0, $DB->count_records('exelearning_resume', ['exelearningid' => $instance->id]));
     }
 
     /**
