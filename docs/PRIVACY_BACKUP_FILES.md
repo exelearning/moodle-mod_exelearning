@@ -93,6 +93,7 @@ Reverse lookups for the privacy registry: `get_contexts_for_userid()`
 | `usermodified` (user id) | Yes | `annotate_ids('user','usermodified')` | remapped (`:72`) |
 | `attempt.userid` (user id) | Yes | `annotate_ids('user','userid')` | remapped (`:130`) |
 | `gradesyncrev` | **No** (deliberately omitted) | — | restored copy re-scans its package once on first view |
+| `migrating` | **No** (deliberately omitted) | — | restored copy records tracking: a backup taken mid-migration does not restore an activity that refuses it for good |
 | Moodle `grade_item` rows | **No** (not restored directly) | — | re-created on first view by `exelearning_sync_grade_items()` (→ `\mod_exelearning\grades\grade_sync::sync()`) |
 
 Backup specifics:

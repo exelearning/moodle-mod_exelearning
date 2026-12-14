@@ -97,9 +97,9 @@ final class tracking_endpoint {
      * The HTTP status of a commit's answer.
      *
      * The attempt cap is a conflict (409), which no retry changes. A commit refused
-     * because the learner's lock stayed held recorded nothing (503): the viewer keeps
-     * it and sends it again. Every other answer, refused or not, is a 200 whose body
-     * says what became of the commit.
+     * because the learner's lock stayed held, or because the activity is still being
+     * migrated, recorded nothing (503): the viewer keeps it and sends it again. Every
+     * other answer, refused or not, is a 200 whose body says what became of the commit.
      *
      * @param array $result What track::ingest() returned.
      * @return int
@@ -107,7 +107,7 @@ final class tracking_endpoint {
     public static function http_status(array $result): int {
         return match ($result['error'] ?? null) {
             'maxattemptsreached' => 409,
-            'locktimeout' => 503,
+            'locktimeout', 'migrating' => 503,
             default => 200,
         };
     }

@@ -168,7 +168,7 @@ class save_track extends external_api {
                 'item',
                 'item id',
                 'maxattemptsreached or attemptdeleted: the submission is refused for good; '
-                    . 'locktimeout: nothing was recorded, send the same submission again'
+                    . 'locktimeout or migrating: nothing was recorded, send the same submission again'
             ),
         ]);
     }
