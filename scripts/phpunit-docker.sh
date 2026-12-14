@@ -27,6 +27,16 @@ fi
 # 2. Dedicated PHPUnit dataroot (must differ from the live $CFG->dataroot).
 mkdir -p "$PHPUNITDATA"
 
+# One PHPUnit user of the site at a time: a run resets the single PHPUnit
+# database and dataroot under any other. scripts/mutation-test.sh takes the same
+# lock; the exec below keeps it held until PHPUnit exits.
+mkdir -p "$MOODLE/mod/exelearning/build"
+exec 9>"$MOODLE/mod/exelearning/build/phpunit.lock"
+flock -n 9 || {
+    echo "[phpunit-docker] another PHPUnit or mutation run is using this Moodle site; wait for it to finish." >&2
+    exit 1
+}
+
 # 3. Install Moodle's dev dependencies (PHPUnit) once. The serving image ships
 #    without them, and composer needs a writable HOME/cache as the nobody user.
 if [ ! -x "$MOODLE/vendor/bin/phpunit" ]; then
