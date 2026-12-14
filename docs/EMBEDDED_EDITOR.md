@@ -207,6 +207,15 @@ The "Save to Moodle" button drives the export round-trip
    message with the server's error and re-enables the save button. `save.php`
    returns the message of a `moodle_exception` (e.g. `maxbytesfile`) and a generic
    error for any other `Throwable`.
+6. An upload whose answer never arrives has no outcome the client can know. A
+   network error once the body was sent, or a proxy's 502/504 page, is shown as the
+   same failure, although `save.php` may have stored the package; saving again only
+   adds a revision with the same content, so that is the safe reading. The upload
+   is never repeated by itself. A request that stays open keeps the save and the
+   close locked (closing would abort an upload the server may be storing) until the
+   browser, the web server or a proxy ends it; reloading the page is the way out
+   meanwhile. No client time limit is set: `fetch()` reports no upload progress,
+   so no limit could tell a large package still uploading from a lost request.
 
 ## 4. Relation to the eXeLearning LMS-embedding model
 

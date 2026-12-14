@@ -41,8 +41,13 @@ the packer's responsibility, not re-implemented here).
 `package::read_content_xml()` (`classes/local/package.php:572-590`) extracts the zip to
 a request directory and reads the root `content.xml`. Parsing is **hybrid** (DEC-26-01):
 
-1. **Primary path — DOMDocument.** `detect_gradable_idevices()`
-   (`package.php:116-132`) loads the XML via `load_dom()` (`package.php:151-187`), then
+Grade sync consumes the explicit `status` and `items` returned by
+`scan_gradable_idevices()`. Only `SCAN_COMPLETE` permits removing missing columns.
+`SCAN_PARTIAL` retains recovered items and `SCAN_FAILED` returns an empty list.
+The compatibility method `detect_gradable_idevices()` still returns null on failure.
+
+1. **Primary path — DOMDocument.** `scan_gradable_idevices()`
+   loads the XML via `load_dom()` (`package.php:151-187`), then
    `detect_from_dom()` (`package.php:204-258`) traverses by **local name** with XPath
    (`//*[local-name()="odePageId" or "pageName" or "odeIdeviceId"]`,
    `package.php:207-209`) so a namespace prefix cannot hide a marker. Each
@@ -53,7 +58,10 @@ a request directory and reads the root `content.xml`. Parsing is **hybrid** (DEC
    `load_dom()` returns `null` after logging the first libxml error via `debugging()`
    (`package.php:160-172`), and `detect_gradable_idevices_regex()`
    (`package.php:478-533`) walks the manifest as a flat token stream by byte offset.
-   It is a resilience path for odd/corrupt exports only.
+   It is a resilience path for odd/corrupt exports only, and its list is reported as
+   incomplete: a sync registers what it finds but removes nothing on its strength
+   (see [GRADEBOOK](GRADEBOOK.md)). A well-formed document without an `ode` root or
+   without any page gives no list at all (`null`), like a missing `content.xml`.
 
 ## XML security
 
@@ -70,8 +78,8 @@ does, but never lets it do anything dangerous:
   DOCTYPE is rejected, but because it is never resolved.
 - **Internal entities are rejected (billion-laughs / entity-expansion defence).** The
   only entity vector still reachable is an attacker-supplied *internal* entity subset,
-  which a genuine package never has. `load_dom()` rejects any document that declares
-  internal entities (`classes/local/package.php:178-184`):
+  which a genuine package never has. `detect_gradable_idevices()` rejects any document
+  that declares internal entities, and never token-scans it instead:
 
   ```php
   if ($dom->doctype !== null && $dom->doctype->entities !== null
@@ -118,8 +126,9 @@ The regex fallback applies the **same** rule via `idevice_reports_score()`
 |---------|-----------|----------|
 | **Accepted** | ZIP with a root `content.xml` (`.elpx` or `.zip`) | `package_manager::validate_content_xml()`; `mod_form.php:345-357` |
 | **Rejected at upload** | No `content.xml` | `mod_form.php:354-356` → `err_nocontentxml` |
-| **Degraded (regex fallback)** | `content.xml` present but malformed XML | `package.php:160-172` (logs first libxml error) → `package.php:478-533` |
-| **Rejected by parser** | Document declares internal XML entities | `package.php:178-184` (returns `null`, billion-laughs defence) |
+| **Degraded (regex fallback)** | `content.xml` present but malformed XML | `load_dom()` logs the first libxml error → `detect_gradable_idevices_regex()`; the list is incomplete, so a sync removes nothing |
+| **Rejected by parser** | Document declares internal XML entities | `detect_gradable_idevices()` returns `null` without a token scan (billion-laughs defence) |
+| **Not a manifest** | Well-formed, but no `ode` root or no page | `detect_gradable_idevices()` returns `null`; a sync keeps the existing columns |
 
 ## Content hash (`hash_idevice_block`)
 
