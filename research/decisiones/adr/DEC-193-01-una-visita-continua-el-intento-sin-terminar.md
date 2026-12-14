@@ -168,8 +168,16 @@ No se construye un índice del lado de Moodle: el paquete trae su propio menú y
   de privacidad, entra en la copia de seguridad con datos de usuario y se borra en el
   reinicio del curso y al eliminar la actividad.
 - El servicio web `save_track` (aplicación móvil) no cambia.
-- Pendiente si se fusiona el dominio de contenido (PR 189, borrador): con el iframe en
-  otro origen el visor no puede leer su ubicación y habrá que reenviarla por el relay.
+- Limitación aceptada (2026-12-14): los envíos no llevan un orden que el servidor pueda
+  comprobar. Con dos visores sobre el mismo intento, un envío del que se cargó antes,
+  procesado cuando el otro ya lo había terminado, devuelve el intento a `incomplete` y
+  quita el completado de la actividad hasta que el alumno vuelva a terminarlo; las notas
+  se conservan. Cuando cada carga de página tenía su intento esto no pasaba. Se resolverá
+  en un cambio aparte, con identificador de visor, número de secuencia y revisión del
+  intento, que también usará el relay del iframe sin origen (PR 80).
+- El iframe sin origen de la PR 80 no deja al visor leer su ubicación, así que esa PR
+  tendrá que enviar la página, y el estado con el que se continúa, por su relay. El
+  dominio de contenido (PR 189) se cerró sin fusionar.
 
 ## Verificación
 
