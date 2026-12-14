@@ -465,15 +465,16 @@ final class grading_matrix_test extends advanced_testcase {
             ($observedoverall !== null && abs($observedoverall - $expectedoverall) <= self::DELTA) ? 'OK' : 'MISMATCH'
         );
 
-        // Print observed vs expected for the whole scenario, then assert.
-        fwrite(STDERR, implode("\n", $lines) . "\n");
-
-        $this->assertNotNull($observedoverall, 'OVERALL: no overall grade published');
+        // The observed-vs-expected table is reported only when the assertion fails:
+        // a passing run stays silent, because tools that drive PHPUnit (Infection)
+        // treat any STDERR output as a broken suite.
+        $report = "OVERALL: itemnumber=0 gradebook column\n" . implode("\n", $lines);
+        $this->assertNotNull($observedoverall, $report);
         $this->assertEqualsWithDelta(
             $expectedoverall,
             $observedoverall,
             self::DELTA,
-            'OVERALL: itemnumber=0 gradebook column'
+            $report
         );
     }
 }
