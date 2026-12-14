@@ -47,6 +47,13 @@ DEVELOPMENT.md
 mod_exelearning-*.zip
 coverage
 
+# Mutation testing (Infection): config, reports, and the plugin PHPUnit configs
+# that Moodle generates into the plugin tree (any depth).
+infection.json5
+build/
+phpunit.xml
+*/phpunit.xml
+
 stryker.config.json
 .stryker-tmp/
 reports/mutation/

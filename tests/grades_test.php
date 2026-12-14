@@ -726,4 +726,23 @@ final class grades_test extends advanced_testcase {
         $instance->grademethod = $grademethod;
         $DB->set_field('exelearning', 'grademethod', $grademethod, ['id' => $instance->id]);
     }
+
+    /**
+     * In PERITEM an overall column left over from an earlier configuration is
+     * deleted by the grade_item_update callback, not kept or updated.
+     *
+     * @covers ::exelearning_grade_item_update
+     */
+    public function test_grade_item_update_deletes_stray_overall_in_peritem(): void {
+        $instance = $this->create_activity(['grademodel' => EXELEARNING_GRADEMODEL_PERITEM]);
+        grade_update('mod/exelearning', $instance->course, 'mod', 'exelearning', $instance->id, 0, null, [
+            'itemname' => 'Stray overall', 'gradetype' => GRADE_TYPE_VALUE,
+        ]);
+        $this->assertInstanceOf(grade_item::class, $this->fetch_item($instance, 0));
+
+        exelearning_grade_item_update($instance);
+
+        $this->assertFalse($this->fetch_item($instance, 0));
+        $this->assertInstanceOf(grade_item::class, $this->fetch_item($instance, 1));
+    }
 }
