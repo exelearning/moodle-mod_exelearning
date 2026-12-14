@@ -38,3 +38,6 @@ phpunit.xml
 coverage/
 junit-js.xml
 .env
+
+/.stryker-tmp/
+/reports/mutation/

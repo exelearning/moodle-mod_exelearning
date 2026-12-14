@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "testRunner": "vitest",
+  "vitest": { "related": false },
+  "mutate": ["amd/src/editor_modal.js", "js/scorm_tracker.js"],
+  "coverageAnalysis": "perTest",
+  "concurrency": 2,
+  "reporters": ["clear-text", "html", "json"],
+  "ignorePatterns": [".claude", ".agents", "dist", "vendor", "exelearning", "coverage", "reports", "artifacts"]
+}
