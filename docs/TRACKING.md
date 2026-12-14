@@ -222,13 +222,25 @@ learner's device, so none is taken as later than the server's own clock.
 
 Requests carry no order the server could check. Each iDevice result is kept by its
 `answeredat`, but the rest of a commit (the attempt's status, its CMI data, the
-resume state) is the last one processed. A commit processed after a newer one of the
-same viewer (an aborted request the server still ran, a save overtaken by the beacon
-sent on leaving) puts those back: measured, a passed attempt went back to
-`incomplete` with the older `cmi.suspend_data`, while its grade stayed at the newer
-results. A page report likewise. Making the server refuse an older commit needs a
-viewer id and a sequence number on every request, checked under the learner's lock;
-it is left for its own change.
+resume state) is the last one processed, and activity completion follows that status.
+A commit processed after a newer one of the same viewer (an aborted request the server
+still ran, a save overtaken by the beacon sent on leaving) puts those back: measured, a
+passed attempt went back to `incomplete` with the older `cmi.suspend_data`, while its
+grade stayed at the newer results. A page report likewise.
+
+Two viewers on the same attempt do the same without any delay. A commit from the
+viewer loaded earlier, processed after the other one finished the attempt, puts back
+its status and its resume state: measured, activity completion went from 1 to 0 while
+the grades stayed, until the learner finished the attempt again. When every page load
+had an attempt of its own this could not happen, so the case comes with continuing
+attempts; DEC-193-01 accepts it as a known limitation.
+
+Making the server refuse such a commit needs a viewer id and a sequence number on every
+request, checked under the learner's lock, with separate sequences for results and for
+the page report. Across viewers it also needs a revision of the attempt that each viewer
+sends back, so that one working from an older state cannot replace the status or the
+resume state another one wrote since. The numbers must come from the trusted page that
+sends the request, never from the package. This is left for its own change.
 
 The `save_track` web service (mobile app) is unchanged: it keeps the session token
 its caller sends.

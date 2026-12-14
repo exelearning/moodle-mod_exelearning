@@ -647,11 +647,16 @@ function xmldb_exelearning_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026092607, 'exelearning');
     }
 
-    // Stage 25 (2026120500): exelearning_resume, one row per learner and activity with
+    // The three stages below are numbered after 2026121400: main published 2026121201
+    // before they were merged, and a site upgraded to it must still run them. Each checks
+    // what already exists, so a site that ran them under their earlier numbers
+    // (2026120500, 2026120700, 2026120703) runs them again without effect.
+    //
+    // Stage 25 (2026121401): exelearning_resume, one row per learner and activity with
     // the package page they last opened and the SCORM state of their unfinished attempt
     // (DEC-193-01). Existing attempts get no row: their state was never stored, so the
     // first visit after the upgrade starts a new attempt, as every visit did before.
-    if ($oldversion < 2026120500) {
+    if ($oldversion < 2026121401) {
         $table = new xmldb_table('exelearning_resume');
         $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
         $table->add_field('exelearningid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
@@ -669,14 +674,14 @@ function xmldb_exelearning_upgrade($oldversion) {
         if (!$dbman->table_exists($table)) {
             $dbman->create_table($table);
         }
-        upgrade_mod_savepoint(true, 2026120500, 'exelearning');
+        upgrade_mod_savepoint(true, 2026121401, 'exelearning');
     }
 
-    // Stage 26 (2026120700): the state in exelearning_resume belongs to the package it
+    // Stage 26 (2026121402): the state in exelearning_resume belongs to the package it
     // was produced on, named by the content hash of the stored file. The revision it
     // carried also moves when the settings are saved again with the same package, which
     // stopped every unfinished attempt from being continued.
-    if ($oldversion < 2026120700) {
+    if ($oldversion < 2026121402) {
         $table = new xmldb_table('exelearning_resume');
         $field = new xmldb_field('revision');
         if ($dbman->field_exists($table, $field)) {
@@ -686,18 +691,18 @@ function xmldb_exelearning_upgrade($oldversion) {
         if (!$dbman->field_exists($table, $field)) {
             $dbman->add_field($table, $field);
         }
-        upgrade_mod_savepoint(true, 2026120700, 'exelearning');
+        upgrade_mod_savepoint(true, 2026121402, 'exelearning');
     }
 
     // The session tokens of deleted attempts (DEC-193-01): a viewer left open on one
     // must not record it again under a new number.
-    if ($oldversion < 2026120703) {
+    if ($oldversion < 2026121403) {
         $table = new xmldb_table('exelearning_resume');
         $field = new xmldb_field('revokedtokens', XMLDB_TYPE_TEXT, null, null, null, null, null, 'itemscores');
         if (!$dbman->field_exists($table, $field)) {
             $dbman->add_field($table, $field);
         }
-        upgrade_mod_savepoint(true, 2026120703, 'exelearning');
+        upgrade_mod_savepoint(true, 2026121403, 'exelearning');
     }
 
     // An activity being migrated records no tracking until it is published (DEC-194-01).
