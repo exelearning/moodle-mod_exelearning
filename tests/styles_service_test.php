@@ -424,10 +424,15 @@ final class styles_service_test extends advanced_testcase {
      */
     public function test_validate_zip_rejects_oversize(): void {
         $this->resetAfterTest();
-        set_config('styles_max_zip_size', 1, 'exelearning');
+        $zippath = $this->make_style_zip('Too Big');
+        $size = filesize($zippath);
+        set_config('styles_max_zip_size', $size, 'exelearning');
+        $this->assertSame('', styles_service::validate_zip($zippath)['prefix']);
 
-        $this->expectException(\moodle_exception::class);
-        styles_service::validate_zip($this->make_style_zip('Too Big'));
+        // One byte less, so that only the cap on the ZIP itself can refuse it.
+        set_config('styles_max_zip_size', $size - 1, 'exelearning');
+        $this->expectExceptionMessage(get_string('stylesupload_toolarge', 'mod_exelearning', display_size($size - 1)));
+        styles_service::validate_zip($zippath);
     }
 
     /**
