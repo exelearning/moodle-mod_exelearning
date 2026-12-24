@@ -67,10 +67,10 @@ page-local index the producer emits — which collides across pages. The `exelea
 - **Only a complete reading removes columns.** `\mod_exelearning\local\package::detect_gradable_idevices()` reports
   whether its list is complete. Only a well-formed manifest with an `ode` root and at least one page gives a complete
   list. A `content.xml` that is not well-formed goes through the legacy token scan: what it finds is registered, but
-  nothing is removed. One that is missing, unreadable, without an `ode` root or pages, or rejected for declaring
-  internal entities gives no list at all, and is never token-scanned. In both cases the existing rows keep their
-  columns, shaped by the current grading model, and the teacher saving the activity or the package is warned
-  (`gradesyncincomplete`).
+  nothing is removed. One that is missing, unreadable, without an `ode` root or pages, or refused before parsing
+  ([XML security](ELPX_PACKAGE.md#xml-security)) gives no list at all, and is never token-scanned. In both cases the
+  existing rows keep their columns, shaped by the current grading model, and the teacher saving the activity or the
+  package is warned (`gradesyncincomplete`).
 - **iDevice identity.** eXeLearning generates the ids (`20250605150704QECQLQ`, `idevice-1779989968114-sevb8qqdy`),
   and the tracker reports every score under the id exactly as the package spells it, compared exactly on the server
   (`track::filter_registered_scores()`, `answered_objectids()`, `apply_item_scores()`, the `exe12/` suspend data). So an

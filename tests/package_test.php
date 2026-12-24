@@ -543,16 +543,16 @@ final class package_test extends advanced_testcase {
             // A page id outside the navigation structure is not a page.
             '<ode><odePageId>p1</odePageId></ode>' => package::SCAN_FAILED,
             '<ode><odeProperties><odePageId>p1</odePageId></odeProperties></ode>' => package::SCAN_FAILED,
-            // A byte order mark and the encodings XML allows read like UTF-8.
+            // Only UTF-8, with or without a byte order mark, is read.
             "\xEF\xBB\xBF" . $page => package::SCAN_COMPLETE,
             "\xEF\xBB\xBF" . $broken => package::SCAN_PARTIAL,
-            "\xFF\xFE" . mb_convert_encoding($page, 'UTF-16LE', 'UTF-8') => package::SCAN_COMPLETE,
-            '<?xml version="1.0" encoding="ISO-8859-1"?>' . $page => package::SCAN_COMPLETE,
+            "\xFF\xFE" . mb_convert_encoding($page, 'UTF-16LE', 'UTF-8') => package::SCAN_FAILED,
+            '<?xml version="1.0" encoding="ISO-8859-1"?>' . $page => package::SCAN_FAILED,
             // The external content.dtd of real exports is never loaded.
             '<!DOCTYPE ode SYSTEM "content.dtd">' . $page => package::SCAN_COMPLETE,
             '<!DOCTYPE ode SYSTEM "content.dtd">' . $broken => package::SCAN_PARTIAL,
-            // An internal subset without entities declares nothing the scan reads.
-            '<!DOCTYPE ode [ <!ELEMENT ode ANY> ]>' . $page => package::SCAN_COMPLETE,
+            // No real export has an internal subset, with entities or without.
+            '<!DOCTYPE ode [ <!ELEMENT ode ANY> ]>' . $page => package::SCAN_FAILED,
             // Text that only looks like a declaration does not keep a broken export from recovery.
             '<ode><!-- <!ENTITY x "y"> --><odeNavStructure><odePageId>p1</odePageId>' => package::SCAN_PARTIAL,
             // The token scan reads only what starts as an ODE manifest, in an ASCII-compatible
@@ -569,6 +569,124 @@ final class package_test extends advanced_testcase {
                 $this->assertDebuggingCalled();
             }
         }
+    }
+
+    /**
+     * Documents that start in the ways the scan reads, and in others that it does not.
+     *
+     * @return array[]
+     */
+    public static function manifest_start_provider(): array {
+        $page = '<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>';
+        $subset = '[ <!ELEMENT ode ANY> ]';
+        $root = fn(string $attributes) => str_replace('<ode>', "<ode$attributes>", $page);
+        $wide = fn(int $count) => $root(implode('', array_map(
+            fn($i) => $i % 2 ? " \u{E0}$i='\">'" : "\r\n\t\u{E0}$i = \"'>\"",
+            range(1, $count)
+        )));
+        $address = fn(int $length) => $root(' xmlns:a="' . str_repeat('u', $length) . '"');
+        $end = fn(string $xml, string $more) => str_replace('</ode>', $more . '</ode>', $xml);
+        // Adds up to 1,000,000: a sixtieth of its length, 500 for the prefix, 60 for the comment (a
+        // thousandth of its length) and one for each `<`, `&` and `=`, most of them in a text.
+        $full = $end($root(' xmlns:a="u"'), '<!--' . str_repeat('x', 59996) . '-->&amp;' . str_repeat('=', 979421));
+        $full = $end($full, str_repeat(' ', 60 * 20000 - strlen($full)));
+        return [
+            'as eXeLearning writes it' => [
+                '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<!DOCTYPE ode SYSTEM "content.dtd">' . "\n" . $page,
+                true,
+            ],
+            'without a DOCTYPE' => ['<?xml version="1.0" encoding="UTF-8"?>' . $page, true],
+            'single quotes' => ["<?xml version='1.0' encoding='utf8'?><!DOCTYPE ode SYSTEM 'content.dtd'>" . $page, true],
+            'byte order mark' => ["\xEF\xBB\xBF" . '<?xml version="1.0"?>' . $page, true],
+            'comment before the root' => ['<?xml version="1.0" standalone="no"?>' . "<!-- a [\n> -->$page", true],
+            'an id that is no name' => [str_replace('<ode>', '<ode><a xml:id="1"/>', $page), true],
+            'as much as allowed' => [$full, true],
+            'one character more' => [$end($full, ' '), false],
+            'hyphens in a text' => [$end($page, '<!---->' . str_repeat('-', 200000)), true],
+            'hyphens inside a comment' => [$end($page, '<!-- a --><![CDATA[<!--->' . str_repeat('-', 50000) . ']]>'), false],
+            'the same after a text' => [$end($page, '<![CDATA[<!--]]><!--->' . str_repeat('-', 50000) . '>'), false],
+            'names with a prefix' => [$end($page, str_repeat('<a:b/>', 100000)), false],
+            'attributes with a prefix' => [$end($page, str_repeat("<a b:c\n=''/>", 100000)), false],
+            'a prefix with an address of 999 characters' => [$address(999), true],
+            'a prefix with an address of 1,000 characters' => [$address(1000), false],
+            'the same between single quotes' => [$root(" xmlns:a\n=\t'" . str_repeat('u', 1000) . "'"), false],
+            'a prefix named in a text' => [$end($page, '<![CDATA["xmlns:a"' . str_repeat('u', 1000) . ']]>'), true],
+            'a tag with 100 attributes' => [$wide(100), true],
+            'a tag with 101 attributes' => [$wide(101), false],
+            'declarations in the DOCTYPE' => ['<!DOCTYPE ode ' . $subset . '>' . $page, false],
+            'declarations between comments' => ['<!-- a --><!DOCTYPE ode ' . $subset . '><!-- b -->' . $page, false],
+            'declarations after a quote in a comment' => [
+                '<!DOCTYPE ode [<!-- " --><!ENTITY name "><ode ">]>' . $page,
+                false,
+            ],
+            'declarations after a literal with a tag' => ['<!DOCTYPE ode SYSTEM "a><ode " ' . $subset . '>' . $page, false],
+            'UTF-16' => ["\xFF\xFE" . mb_convert_encoding($page, 'UTF-16LE', 'UTF-8'), false],
+            'UTF-7' => ['<?xml version="1.0" encoding="UTF-7"?>' . $page, false],
+        ];
+    }
+
+    /**
+     * Only plain UTF-8 without declarations of its own and within the limits is parsed.
+     * Every real course is.
+     *
+     * @dataProvider manifest_start_provider
+     * @param string $xml The content.xml document.
+     * @param bool $read Whether the scan reads it.
+     */
+    public function test_scan_reads_only_plain_manifests(string $xml, bool $read): void {
+        $this->resetAfterTest();
+
+        $scan = (new package($this->make_package_file($xml)))->scan_gradable_idevices();
+
+        $this->assertSame($read ? package::SCAN_COMPLETE : package::SCAN_FAILED, $scan['status']);
+        if (!$read) {
+            $this->assertDebuggingCalled();
+        }
+    }
+
+    /**
+     * A document is refused when one of the patterns cannot check it.
+     */
+    public function test_scan_refuses_what_a_pattern_cannot_check(): void {
+        $this->resetAfterTest();
+        $page = '><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>';
+        $plain = new package($this->make_package_file('<ode' . $page));
+        $wide = new package($this->make_package_file('<ode a' . implode('="" a', range(1, 90)) . '=""' . $page));
+        $statuses = [$plain->scan_gradable_idevices()['status'], $wide->scan_gradable_idevices()['status']];
+        $this->assertSame([package::SCAN_COMPLETE, package::SCAN_COMPLETE], $statuses);
+
+        // Too few steps for the first pattern, and then only for the second one.
+        $jit = ini_set('pcre.jit', '0');
+        $limit = ini_set('pcre.backtrack_limit', '1');
+        $first = $plain->scan_gradable_idevices();
+        ini_set('pcre.backtrack_limit', '30');
+        $second = $wide->scan_gradable_idevices();
+        ini_set('pcre.jit', $jit);
+        ini_set('pcre.backtrack_limit', $limit);
+
+        $this->assertSame([package::SCAN_FAILED, package::SCAN_FAILED], [$first['status'], $second['status']]);
+        $this->assertDebuggingCalledCount(2);
+    }
+
+    /**
+     * Only the last parser error of a broken document is kept, for the developer log.
+     *
+     * @requires PHP 8.2
+     */
+    public function test_parser_errors_are_not_kept(): void {
+        $this->resetAfterTest();
+        $package = new package($this->make_package_file('<ode>' . str_repeat("\x01", 100000)));
+        $previous = libxml_use_internal_errors(true);
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+
+        $scan = $package->scan_gradable_idevices();
+
+        $this->assertLessThan(5 * 1048576, memory_get_peak_usage() - $before);
+        $this->assertSame(package::SCAN_PARTIAL, $scan['status']);
+        $this->assertStringNotContainsString('unknown', $this->getDebuggingMessages()[0]->message);
+        $this->assertDebuggingCalled();
+        $this->assertTrue(libxml_use_internal_errors($previous));
     }
 
     /**

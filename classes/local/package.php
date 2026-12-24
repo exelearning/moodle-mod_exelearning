@@ -49,6 +49,29 @@ class package {
     public const SCAN_FAILED = 'failed';
 
     /**
+     * How a content.xml may start: plain UTF-8, nothing declared inside its DOCTYPE and an
+     * `ode` root. Single quotes, comments and a byte order mark are what other tools write.
+     */
+    private const MANIFEST_START = '~^(?:\xEF\xBB\xBF)?+'
+        . '(?:<\?xml\s+version\s*=\s*["\']1\.\d["\'](?:\s+encoding\s*=\s*["\']UTF-?8["\'])?+'
+        . '(?:\s+standalone\s*=\s*["\'](?:yes|no)["\'])?+\s*+\?>)?+'
+        . '(?:\s++|<!--(?>.*?-->)|<!DOCTYPE(?:[^\[>"\']|"[^"]*+"|\'[^\']*+\')*+>)*+'
+        . '<(?:[\w.-]+:)?ode[\s/>]~is';
+
+    /**
+     * A tag with more than 100 attributes, or a prefix with an address of 1,000 characters or more:
+     * real courses have up to 11 and 28. No `\s`: it depends on the locale.
+     */
+    private const SLOW_MARKUP = '~<[^ \t\r\n<>"\'=]++(?:[ \t\r\n]++[^ \t\r\n<>"\'=]++[ \t\r\n]*+=[ \t\r\n]*+'
+        . '(?:"[^"]*+"|\'[^\']*+\')){101}|xmlns:[^<>"\':=]++=[ \t\r\n]*+(?:"[^"]{1000}|\'[^\']{1000})~';
+
+    /** The start of an element or attribute whose name has a prefix: real courses have up to 20. */
+    private const PREFIXED_NAME = '~<[^ \t\r\n<>"\'=:/]++:|[ \t\r\n][^ \t\r\n<>"\'=:/]++:[^ \t\r\n<>"\'=:]++[ \t\r\n]*+=~';
+
+    /** Most that parsing a content.xml may cost, see scan_gradable_idevices(): twice the largest real course. */
+    private const MAX_COST = 1000000;
+
+    /**
      * Known gradable iDevice types — INFORMATIONAL ONLY (no longer the detection gate).
      *
      * Detection is now driven by the author's per-iDevice `isScorm` flag
@@ -158,36 +181,36 @@ class package {
             return $failed;
         }
 
+        // The memory of the tree, which PHP's own limit does not count, and the time to build it
+        // grow with its tags, attributes, texts and namespace prefixes, so these are counted
+        // first: exact only in plain UTF-8 without entities declared by the document itself. A
+        // comment also adds a thousandth of its length for each double hyphen inside it.
+        $cost = strlen($xml) / 60 + substr_count($xml, '<') + substr_count($xml, '=') + substr_count($xml, '&')
+            + 500 * substr_count($xml, 'xmlns:') + 10 * preg_match_all(self::PREFIXED_NAME, $xml);
+        $start = strpos($xml, '<!--');
+        while ($start !== false && $cost <= self::MAX_COST) {
+            $end = strpos($xml, '-->', $start + 4);
+            $end = $end === false ? strlen($xml) : $end;
+            $cost += ($end - $start) * substr_count($xml, '--', $start, $end - $start) / 1000;
+            // That end can be part of the next start, as in "<!--->".
+            $start = strpos($xml, '<!--', $end - 3);
+        }
+        if (
+            $cost > self::MAX_COST
+            || preg_match(self::MANIFEST_START, $xml) !== 1
+            || preg_match(self::SLOW_MARKUP, $xml) !== 0
+        ) {
+            debugging('mod_exelearning: content.xml is not a plain ODE manifest or is over the limits.', DEBUG_DEVELOPER);
+            return $failed;
+        }
+
         // Primary path: parse with a real XML parser so the structure traversal
         // is namespace-, entity- and CDATA-safe.
         $dom = $this->load_dom($xml);
         if ($dom === null) {
             // Not well-formed, but a broken eXeLearning export may still give up its
-            // iDevice tokens. Only a document that starts as one reaches the token
-            // scan: an `ode` root after the prolog, in UTF-8 (a byte order mark
-            // allowed) and without an internal DOCTYPE subset. Entity declarations
-            // live only in that subset, and a parsed document that has them is
-            // refused below, so its raw text must not be trusted instead.
-            // load_dom() already logged why we are here.
-            $prolog = '~^(?:\xEF\xBB\xBF)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*|<!DOCTYPE[^>\[]*>\s*)*'
-                . '<(?:[\w.-]+:)?ode[\s/>]~s';
-            if (!preg_match($prolog, $xml)) {
-                return $failed;
-            }
+            // iDevice tokens. load_dom() already logged why we are here.
             return ['status' => self::SCAN_PARTIAL, 'items' => $this->detect_gradable_idevices_regex($xml)];
-        }
-
-        // Defence in depth: reject a document that declares its own internal
-        // entities (the only entity-expansion vector still reachable). The
-        // legitimate external `content.dtd` is never loaded, so it contributes no
-        // entities here and is unaffected. Such a document is refused outright:
-        // scanning its raw text instead would trust what was rejected.
-        if ($dom->doctype !== null && $dom->doctype->entities !== null && $dom->doctype->entities->length > 0) {
-            debugging(
-                'mod_exelearning: content.xml declares internal XML entities and was rejected for safety.',
-                DEBUG_DEVELOPER
-            );
-            return $failed;
         }
 
         // Every eXeLearning export has an `ode` root and at least one page. A
@@ -214,32 +237,29 @@ class package {
      * achieved by NOT passing LIBXML_DTDLOAD or LIBXML_NOENT, so libxml never
      * fetches the external DTD and never substitutes entities — XXE and
      * external-entity attacks are inert — while LIBXML_NONET forbids any network
-     * access. The only residual vector is an attacker-supplied *internal* entity
-     * subset (billion-laughs), which a genuine package never has, so the caller
-     * rejects a document that declares internal entities after parsing. On a
-     * not-well-formed document a single developer-level message records the first
-     * libxml error so the teacher-facing fallback is traceable in logs.
+     * access. The caller only passes a document without entities of its own, which
+     * a genuine package never has. On a not-well-formed document a single
+     * developer-level message records the last libxml error, the only one that PHP is
+     * asked to keep, so the teacher-facing fallback is traceable in logs.
      *
      * @param string $xml Raw content.xml.
      * @return \DOMDocument|null The loaded document, or null when it is not well-formed.
      */
     private function load_dom(string $xml): ?\DOMDocument {
-        $previous = libxml_use_internal_errors(true);
-        libxml_clear_errors();
+        $previous = libxml_use_internal_errors(false);
         $dom = new \DOMDocument();
-        $ok = $dom->loadXML($xml, LIBXML_NONET | LIBXML_COMPACT);
-        $errors = libxml_get_errors();
-        libxml_clear_errors();
+        // The options do not stop the warnings about an invalid `xml:id`.
+        $ok = @$dom->loadXML($xml, LIBXML_NONET | LIBXML_COMPACT | LIBXML_NOERROR | LIBXML_NOWARNING);
+        $error = libxml_get_last_error();
         libxml_use_internal_errors($previous);
 
         if ($ok === false) {
-            $first = $errors[0] ?? null;
             debugging(
                 sprintf(
                     'mod_exelearning: content.xml is not well-formed; a broken export falls back '
-                        . 'to the legacy scan. First libxml error (line %d): %s',
-                    $first ? (int) $first->line : 0,
-                    $first ? trim($first->message) : 'unknown'
+                        . 'to the legacy scan. Last libxml error (line %d): %s',
+                    $error ? (int) $error->line : 0,
+                    $error ? trim($error->message) : 'unknown'
                 ),
                 DEBUG_DEVELOPER
             );
