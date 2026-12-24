@@ -64,7 +64,8 @@ The compatibility method `detect_gradable_idevices()` still returns null on fail
    (`//*[local-name()="odePageId" or "pageName" or "odeIdeviceId"]`,
    `package.php:207-209`) so a namespace prefix cannot hide a marker. Each
    `odeIdeviceId` is attributed to the most recent page id in document order, and its
-   content region (itself plus following siblings up to the next iDevice/page marker)
+   content region (itself plus following siblings up to the next iDevice/page marker,
+   also when the next iDevice is inside a sibling)
    is collected by `collect_region()` (`package.php:273-298`).
 2. **Fallback — controlled regex scan.** When the XML is **not well-formed**,
    `load_dom()` returns `null` after logging the last libxml error via `debugging()`

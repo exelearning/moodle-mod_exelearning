@@ -218,9 +218,9 @@ class package {
         // be known, so its empty result must not read as "no gradable iDevice". A
         // page is an `odeNavStructure` with a non-empty `odePageId` child, in both
         // serialisations (with or without the `odeNavStructures` wrapper): an id
-        // elsewhere, in metadata or a block, does not make a page.
+        // elsewhere, in metadata or a block, does not make a page. An id is only text.
         $xpath = new \DOMXPath($dom);
-        $pages = 'count(//*[local-name()="odeNavStructure"]/*[local-name()="odePageId"][normalize-space(.) != ""])';
+        $pages = 'count(//*[local-name()="odeNavStructure"]/*[local-name()="odePageId"][not(*)][normalize-space(.) != ""])';
         if ($dom->documentElement->localName !== 'ode' || $xpath->evaluate($pages) < 1) {
             debugging('mod_exelearning: content.xml is not an eXeLearning manifest with pages.', DEBUG_DEVELOPER);
             return $failed;
@@ -286,19 +286,21 @@ class package {
      */
     private function detect_from_dom(\DOMDocument $dom): array {
         $xpath = new \DOMXPath($dom);
-        // Match by local name so a namespace prefix does not hide the markers.
-        $markers = $xpath->query(
-            '//*[local-name()="odePageId" or local-name()="pageName" or local-name()="odeIdeviceId"]'
-        );
+        // Match by local name so a namespace prefix does not hide the markers. All but the block are only text.
+        $names = '|odePageId|pageName|blockName|odeIdeviceId|';
+        $markers = $xpath->query('/descendant::*[local-name()="odePagStructure" or '
+            . 'not(*) and contains("' . $names . '", concat("|", local-name(), "|"))]');
         if ($markers === false || $markers->length === 0) {
             return [];
         }
 
-        // Pass 1: page-name map + per-iDevice page attribution, in document order.
+        // Pass 1: page-name map + page and block title of each iDevice, in document order. The
+        // title is the `blockName` of its `odePagStructure`; a flat document has no blocks.
         $pagenames = [];
         $devicenodes = [];
         $currentpage = '';
         $lastpageid = null;
+        $title = '';
         foreach ($markers as $node) {
             switch ($node->localName) {
                 case 'odePageId':
@@ -310,15 +312,21 @@ class package {
                         $pagenames[$lastpageid] = trim($node->textContent);
                     }
                     break;
+                case 'odePagStructure':
+                    $title = '';
+                    break;
+                case 'blockName':
+                    $title = trim($node->textContent);
+                    break;
                 default: // An odeIdeviceId element.
-                    $devicenodes[] = [$node, $currentpage];
+                    $devicenodes[] = [$node, $currentpage, $title];
             }
         }
 
         // Pass 2: read each iDevice's region and register the scored ones.
         $items = [];
         $order = 0;
-        foreach ($devicenodes as [$idnode, $page]) {
+        foreach ($devicenodes as [$idnode, $page, $title]) {
             $deviceid = trim($idnode->textContent);
             if ($deviceid === '') {
                 continue;
@@ -332,7 +340,7 @@ class package {
                 'idevicetype' => $type,
                 'pageid'      => $page,
                 'pagename'    => $pagenames[$page] ?? '',
-                'title'       => $this->block_title($idnode),
+                'title'       => $title,
                 'orderhint'   => $order++,
                 'contenthash' => $this->hash_idevice_block($blockxml),
             ];
@@ -342,33 +350,11 @@ class package {
     }
 
     /**
-     * Returns the title the author gave an iDevice: the `blockName` of the
-     * `odePagStructure` block that contains it. The flat `odeNavStructure`
-     * serialisation has no blocks, so it yields an empty title.
-     *
-     * @param \DOMNode $idnode The `odeIdeviceId` element.
-     * @return string The trimmed, entity-decoded title, or '' when there is none.
-     */
-    private function block_title(\DOMNode $idnode): string {
-        for ($node = $idnode->parentNode; $node instanceof \DOMElement; $node = $node->parentNode) {
-            if ($node->localName !== 'odePagStructure') {
-                continue;
-            }
-            foreach ($node->childNodes as $child) {
-                if ($child instanceof \DOMElement && $child->localName === 'blockName') {
-                    return trim($child->textContent);
-                }
-            }
-            return '';
-        }
-        return '';
-    }
-
-    /**
      * Collects one iDevice's content region from its `odeIdeviceId` node.
      *
      * The region is the id node plus its following siblings up to (but not
-     * including) the next `odeIdeviceId` or `odePageId`. That is the whole iDevice
+     * including) the next `odeIdeviceId` or `odePageId`, or one with an `odeIdeviceId`
+     * inside, so that no two regions share a node. That is the whole iDevice
      * in both serialisations: its loose siblings (type, jsonProperties, htmlView,
      * answers …) or, inside an `<odeComponent>`, the rest of the component after
      * the id. The serialised region is hashed; the jsonProperties/htmlView text
@@ -387,7 +373,11 @@ class package {
         for ($sib = $idnode->nextSibling; $sib !== null; $sib = $sib->nextSibling) {
             if ($sib->nodeType === XML_ELEMENT_NODE) {
                 $local = $sib->localName;
-                if ($local === 'odeIdeviceId' || $local === 'odePageId') {
+                if (
+                    $local === 'odeIdeviceId'
+                    || $local === 'odePageId'
+                    || $sib->getElementsByTagName('odeIdeviceId')->item(0) !== null
+                ) {
                     break;
                 }
                 if ($local === 'odeIdeviceTypeName' && $type === '') {
@@ -488,7 +478,9 @@ class package {
      * @return int|null The decrypted isScorm value, or null when absent/undecodable.
      */
     private function scan_datagame_isscorm(string $html): ?int {
-        if (!preg_match_all('~class="[^"]*DataGame[^"]*"[^>]*>(.*?)</div>~s', $html, $divs)) {
+        // The search ends at the first class with no `>` or `</div>` after it: the next ones have none either.
+        $pattern = '~class="(?=[^"]*")[^"]*DataGame[^"]*"[^>]*+(?:>(.*?)</div>|(*COMMIT)(*FAIL))~s';
+        if (!preg_match_all($pattern, $html, $divs)) {
             return null;
         }
         $max = null;
@@ -559,7 +551,7 @@ class package {
     private function hash_idevice_block(string $block): string {
         // Drop volatile metadata tags first (also matches namespaced variants).
         $normalised = preg_replace(
-            '~<(?:[\w.-]+:)?([a-zA-Z0-9_]*(?:[Dd]ate|[Mm]odified|[Tt]imestamp)[a-zA-Z0-9_]*)\b[^>]*>'
+            '~<(?:[\w.-]+:)?(?>([a-zA-Z0-9_]*(?:[Dd]ate|[Mm]odified|[Tt]imestamp)[a-zA-Z0-9_]*)\b)[^<>]*>'
                 . '[^<]*</(?:[\w.-]+:)?\1>~',
             '',
             $block
@@ -668,10 +660,13 @@ class package {
      * @return string|null The decoded payload, or null when the element is absent.
      */
     private function extract_tag(string $block, string $tag): ?string {
-        if (!preg_match('~<' . $tag . '>(.*?)</' . $tag . '>~s', $block, $m)) {
+        $start = strpos($block, "<$tag>");
+        $end = $start === false ? false : strpos($block, "</$tag>", $start);
+        if ($end === false) {
             return null;
         }
-        return html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $start += strlen("<$tag>");
+        return html_entity_decode(substr($block, $start, $end - $start), ENT_QUOTES | ENT_HTML5, 'UTF-8');
     }
 
     /**

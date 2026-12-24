@@ -540,6 +540,7 @@ final class package_test extends advanced_testcase {
             // A page has an id.
             '<ode><odeNavStructure><odePageId/></odeNavStructure></ode>' => package::SCAN_FAILED,
             '<ode><odeNavStructure><odePageId> </odePageId></odeNavStructure></ode>' => package::SCAN_FAILED,
+            '<ode><odeNavStructure><odePageId>p1<a/></odePageId></odeNavStructure></ode>' => package::SCAN_FAILED,
             // A page id outside the navigation structure is not a page.
             '<ode><odePageId>p1</odePageId></ode>' => package::SCAN_FAILED,
             '<ode><odeProperties><odePageId>p1</odePageId></odeProperties></ode>' => package::SCAN_FAILED,
@@ -687,6 +688,56 @@ final class package_test extends advanced_testcase {
         $this->assertStringNotContainsString('unknown', $this->getDebuggingMessages()[0]->message);
         $this->assertDebuggingCalled();
         $this->assertTrue(libxml_use_internal_errors($previous));
+    }
+
+    /**
+     * Documents within the limits that repeat one thing many times.
+     *
+     * @return array[]
+     */
+    public static function repeated_content_provider(): array {
+        $device = '<odeIdeviceId>a</odeIdeviceId><odeIdeviceTypeName>form</odeIdeviceTypeName>'
+            . '<jsonProperties>"isScorm":1</jsonProperties>';
+        return [
+            'iDevices in a block' => ['<odePagStructure>' . str_repeat($device, 10000) . '</odePagStructure>', 10000],
+            'iDevices inside each other' => [
+                str_repeat("<x>$device", 100) . str_repeat('a b ', 2400000) . str_repeat('</x>', 100),
+                100,
+            ],
+            'games without an end' => [$device . '<htmlView>' . str_repeat('class="DataGame"&gt;', 50000) . '</htmlView>', 1],
+            'games with an open tag' => [
+                $device . '<htmlView>' . str_repeat('class="DataGame"', 200000) . '&lt;/div&gt;</htmlView>',
+                1,
+            ],
+            'dates with an open tag' => [$device . '<p><![CDATA[' . str_repeat('<date ', 200000) . '>]]></p>', 1],
+            'names with many dates' => [$device . '<p><![CDATA[<' . str_repeat('date', 250000) . '>]]></p>', 1],
+            'fields without an end' => [$device . str_repeat('<htmlView>', 500000), 1],
+            'blocks in a page' => [
+                str_repeat("<odePagStructure><blockName>t</blockName>$device</odePagStructure>\n", 30000),
+                30000,
+            ],
+            'a class without its end' => [$device . '<htmlView>class="' . str_repeat('DataGame', 200000) . '</htmlView>', 1],
+        ];
+    }
+
+    /**
+     * The time a scan takes grows with the size of the document, not faster.
+     *
+     * @dataProvider repeated_content_provider
+     * @param string $content What the document has inside its root.
+     * @param int $count How many gradable iDevices it has.
+     */
+    public function test_scan_time_grows_with_size(string $content, int $count): void {
+        $this->resetAfterTest();
+        $xml = '<ode><odeNavStructure><odePageId>p</odePageId>' . $content . '</odeNavStructure></ode>';
+        $package = new package($this->make_package_file($xml));
+        $start = getrusage()['ru_utime.tv_sec'];
+
+        $scan = $package->scan_gradable_idevices();
+
+        $this->assertLessThan(5, getrusage()['ru_utime.tv_sec'] - $start);
+        $this->assertCount($count, $scan['items']);
+        $this->resetDebugging();
     }
 
     /**
@@ -842,6 +893,53 @@ final class package_test extends advanced_testcase {
         foreach ($detected as $item) {
             $this->assertSame('', $item->title);
         }
+    }
+
+    /**
+     * A block without a name does not take the title of the one before it.
+     */
+    public function test_each_block_has_its_own_title(): void {
+        $this->resetAfterTest();
+        $device = fn(string $id) => "<odeIdeviceId>$id</odeIdeviceId><odeIdeviceTypeName>form</odeIdeviceTypeName>"
+            . '<jsonProperties>"isScorm":1</jsonProperties>';
+        $xml = '<ode><odeNavStructure><odePageId>p</odePageId>'
+            . '<odePagStructure><blockName> One &amp; two </blockName>' . $device('a') . $device('b') . '</odePagStructure>'
+            . '<odePagStructure>' . $device('c') . '</odePagStructure></odeNavStructure></ode>';
+
+        $titles = array_column($this->detect_raw($xml), 'title');
+
+        $this->assertSame(['One & two', 'One & two', ''], $titles);
+    }
+
+    /**
+     * What an iDevice holds ends where another one starts, also inside one of its own tags.
+     */
+    public function test_idevice_inside_another_is_not_part_of_it(): void {
+        $this->resetAfterTest();
+        $device = fn(string $id, string $text) => "<odeIdeviceId>$id</odeIdeviceId><odeIdeviceTypeName>form</odeIdeviceTypeName>"
+            . "<jsonProperties>\"isScorm\":1</jsonProperties><htmlView>$text</htmlView>";
+        $scan = fn(string $text) => array_column($this->detect_raw('<ode><odeNavStructure><odePageId>p</odePageId>'
+            . $device('a', 'A') . '<x><y/>' . $device('b', $text) . '</x></odeNavStructure></ode>'), 'contenthash', 'objectid');
+
+        $before = $scan('B');
+        $after = $scan('C');
+
+        $this->assertSame(['a', 'b'], array_keys($before));
+        $this->assertSame($before['a'], $after['a']);
+        $this->assertNotSame($before['b'], $after['b']);
+    }
+
+    /**
+     * An id is only text: an element with others inside is not one.
+     */
+    public function test_an_id_holds_only_text(): void {
+        $this->resetAfterTest();
+        $rest = '<odeIdeviceTypeName>form</odeIdeviceTypeName><jsonProperties>"isScorm":1</jsonProperties>';
+
+        $items = $this->detect_raw('<ode><odeNavStructure><odePageId>p</odePageId>'
+            . "<x><odeIdeviceId>a<b/></odeIdeviceId>$rest</x><x><odeIdeviceId>c</odeIdeviceId>$rest</x></odeNavStructure></ode>");
+
+        $this->assertSame(['c'], array_column($items, 'objectid'));
     }
 
     /**
