@@ -470,14 +470,15 @@ final class styles_service_test extends advanced_testcase {
     }
 
     /**
-     * Parsing XML takes many times its size in memory, so only the first MB is read.
+     * Parsing XML takes many times its size in memory, so a config.xml may weigh up to 1 MB.
      */
-    public function test_validate_zip_rejects_a_huge_config_xml(): void {
+    public function test_validate_zip_limits_the_size_of_config_xml(): void {
         $this->resetAfterTest();
-        $config = '<config><name>Acme</name>' . str_repeat(' ', 1048576) . '</config>';
+        $config = str_pad('<config><name>Acme</name></config>', 1048576);
+        $this->assertSame('', styles_service::validate_zip($this->make_zip64(['config.xml' => [$config]]))['prefix']);
 
         $this->expectExceptionMessage(get_string('stylesupload_badxml', 'mod_exelearning'));
-        styles_service::validate_zip($this->make_zip64(['config.xml' => [$config]]));
+        styles_service::validate_zip($this->make_zip64(['config.xml' => [$config . ' ']]));
     }
 
     /**

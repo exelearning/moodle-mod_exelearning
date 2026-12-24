@@ -475,8 +475,9 @@ class styles_service {
             }
         }
 
-        // A config.xml takes a few KB. Cut off after 1 MB, a longer one no longer parses.
-        $configxml = $zip->getFromName($configpath, 1048576);
+        // A config.xml takes a few KB. One over 1 MB is not read, so it is refused as invalid.
+        $configsize = $zip->statName($configpath)['size'];
+        $configxml = $configsize > 1048576 ? '' : $zip->getFromName($configpath);
         $zip->close();
         if ($configxml === false) {
             throw new \moodle_exception('stylesupload_configread', 'mod_exelearning');
