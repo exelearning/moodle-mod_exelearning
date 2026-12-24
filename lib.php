@@ -742,7 +742,8 @@ function exelearning_get_stored_package(int $contextid): ?\stored_file {
  * export contains. Used by mod_form to reject an arbitrary .zip at submit time.
  *
  * @param \stored_file $file The uploaded package (.elpx or .zip).
- * @return bool True when the archive contains content.xml at its root.
+ * @return bool True when the archive contains content.xml at its root and is within
+ *              the limits of what a package may unpack to.
  */
 function exelearning_package_has_content_xml(\stored_file $file): bool {
     return \mod_exelearning\local\package_manager::validate_content_xml($file);

@@ -263,6 +263,32 @@ final class package_manager_extract_test extends advanced_testcase {
     }
 
     /**
+     * A package that would unpack to more than any real one is refused before anything
+     * is cleared: even the content of the same revision stays.
+     */
+    public function test_oversized_package_is_refused_before_clearing_content(): void {
+        [$contextid] = $this->create_target();
+        $fs = get_file_storage();
+        $this->store_fixture_package($contextid, 0);
+        package_manager::extract_stored($contextid, 1);
+        $before = array_keys($fs->get_area_files($contextid, 'mod_exelearning', 'content', 1, 'id'));
+
+        $this->store_package_zip($contextid, [
+            'content.xml' => '<ode/>',
+            'index.html' => '<html></html>',
+            'zeros.bin' => str_repeat("\0", 11 * 1048576),
+        ], 'zeros.elpx', 2);
+        try {
+            package_manager::extract_stored($contextid, 1);
+            $this->fail('A package over the limits must throw');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('migrateextractfailed', $e->errorcode);
+        }
+
+        $this->assertSame($before, array_keys($fs->get_area_files($contextid, 'mod_exelearning', 'content', 1, 'id')));
+    }
+
+    /**
      * A successful extraction is non-destructive to sibling revisions: the engine keeps
      * both revisions and leaves pruning to the orchestrator, which only prunes after the
      * DB pointer has moved (issue 73).

@@ -212,11 +212,40 @@ final class package_runtime_test extends advanced_testcase {
     }
 
     /**
+     * An activity whose stored package is over the limits is still viewed: it keeps the
+     * content it has, and without any it shows none instead of failing.
+     */
+    public function test_view_works_with_an_oversized_package(): void {
+        global $DB;
+        [$instance, $contextid] = $this->create_activity();
+        $revision = (int) $instance->revision;
+        $this->store_broken_package($contextid, [
+            'index.html' => '<html></html>',
+            'zeros.bin' => str_repeat("\0", 11 * 1048576),
+        ]);
+
+        package_manager::refresh_runtime($contextid, $instance);
+
+        $this->assertSame($revision, (int) $instance->revision);
+        $this->assertDebuggingCalled();
+        $fs = get_file_storage();
+        $this->assertNotFalse($fs->get_file($contextid, 'mod_exelearning', 'content', $revision, '/', 'index.html'));
+
+        $fs->delete_area_files($contextid, 'mod_exelearning', 'content');
+        $DB->set_field('exelearning', 'gradesyncrev', 0, ['id' => $instance->id]);
+        $instance->gradesyncrev = 0;
+        $this->assertNull(package_manager::self_heal($contextid, $instance));
+        $this->assertDebuggingCalled();
+        $this->assertEmpty($fs->get_area_files($contextid, 'mod_exelearning', 'content', false, 'id', false));
+    }
+
+    /**
      * Replaces the stored ELPX with an archive that has content.xml but no index.html.
      *
      * @param int $contextid Module context id.
+     * @param string[] $extra More entries for the archive, as name => content.
      */
-    private function store_broken_package(int $contextid): void {
+    private function store_broken_package(int $contextid, array $extra = []): void {
         $fs = get_file_storage();
         $source = package_manager::get_stored_package($contextid);
         $record = [
@@ -229,11 +258,8 @@ final class package_runtime_test extends advanced_testcase {
         ];
         $source->delete();
         $stage = make_request_directory();
-        file_put_contents($stage . '/content.xml', '<ode/>');
-        get_file_packer('application/zip')->archive_to_pathname(
-            ['content.xml' => $stage . '/content.xml'],
-            $stage . '/broken.elpx'
-        );
+        $files = array_map(fn($content) => [$content], ['content.xml' => '<ode/>'] + $extra);
+        get_file_packer('application/zip')->archive_to_pathname($files, $stage . '/broken.elpx');
         $fs->create_file_from_pathname($record, $stage . '/broken.elpx');
     }
 

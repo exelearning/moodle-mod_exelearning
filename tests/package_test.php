@@ -690,6 +690,27 @@ final class package_test extends advanced_testcase {
     }
 
     /**
+     * A content.xml that is over the limits by its size alone is not read: there is no
+     * message about what it holds.
+     */
+    public function test_does_not_read_a_content_xml_over_60_mb(): void {
+        $this->resetAfterTest();
+        $zippath = make_request_directory() . '/large.elpx';
+        // The second file keeps the package within what it may unpack to.
+        get_file_packer('application/zip')->archive_to_pathname(
+            ['content.xml' => [str_repeat('x', 60000001)], 'a' => [random_bytes(700000)]],
+            $zippath
+        );
+        $file = get_file_storage()->create_file_from_pathname([
+            'contextid' => \context_system::instance()->id, 'component' => 'mod_exelearning',
+            'filearea' => 'package', 'itemid' => 0, 'filepath' => '/', 'filename' => 'large.elpx',
+        ], $zippath);
+
+        $this->assertSame(package::SCAN_FAILED, (new package($file))->scan_gradable_idevices()['status']);
+        $this->assertDebuggingNotCalled();
+    }
+
+    /**
      * Only a well-formed ODE manifest with pages gives a complete list. A document
      * that is not well-formed gives the token scan's partial list; one without an
      * `ode` root or without pages gives nothing.
@@ -997,6 +1018,64 @@ final class package_test extends advanced_testcase {
         foreach ($leaked as $path) {
             $this->assertNotSame('unextracted-media.bin', $path->getFilename());
         }
+    }
+
+    /**
+     * The entry is found by the name that Moodle gives it, which has no leading slash.
+     */
+    public function test_reads_content_xml_with_a_leading_slash(): void {
+        $this->resetAfterTest();
+
+        $xml = '<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>';
+        $zippath = make_request_directory() . '/slash.elpx';
+        $zip = new \ZipArchive();
+        $zip->open($zippath, \ZipArchive::CREATE);
+        $zip->addFromString('/content.xml', $xml);
+        $zip->close();
+        $file = get_file_storage()->create_file_from_pathname([
+            'contextid' => \context_system::instance()->id, 'component' => 'mod_exelearning',
+            'filearea' => 'package', 'itemid' => 0, 'filepath' => '/', 'filename' => 'slash.elpx',
+        ], $zippath);
+
+        $this->assertSame(package::SCAN_COMPLETE, (new package($file))->scan_gradable_idevices()['status']);
+    }
+
+    /**
+     * No more of content.xml is read than the size it declares, which is the one the
+     * limits of a package count.
+     */
+    public function test_reads_only_the_declared_size_of_content_xml(): void {
+        $this->resetAfterTest();
+
+        $xml = '<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>';
+        $zip = $this->make_package_file($xml . str_repeat('<', 1000))->get_content();
+        $zip = str_replace(pack('V', strlen($xml) + 1000), pack('V', strlen($xml)), $zip, $headers);
+        $this->assertSame(2, $headers);
+        $file = get_file_storage()->create_file_from_string([
+            'contextid' => \context_system::instance()->id, 'component' => 'mod_exelearning',
+            'filearea' => 'package', 'itemid' => 1, 'filepath' => '/', 'filename' => 'declared.elpx',
+        ], $zip);
+
+        $this->assertSame(package::SCAN_COMPLETE, (new package($file))->scan_gradable_idevices()['status']);
+    }
+
+    /**
+     * The content.xml of a package that would unpack to more than any real one is not read.
+     */
+    public function test_oversized_package_is_not_read(): void {
+        $this->resetAfterTest();
+
+        $zippath = make_request_directory() . '/zeros.elpx';
+        get_file_packer('application/zip')->archive_to_pathname([
+            'content.xml' => ['<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>'],
+            'zeros.bin' => [str_repeat("\0", 11 * 1048576)],
+        ], $zippath);
+        $file = get_file_storage()->create_file_from_pathname([
+            'contextid' => \context_system::instance()->id, 'component' => 'mod_exelearning',
+            'filearea' => 'package', 'itemid' => 0, 'filepath' => '/', 'filename' => 'zeros.elpx',
+        ], $zippath);
+
+        $this->assertNull((new package($file))->detect_gradable_idevices());
     }
 
     /**

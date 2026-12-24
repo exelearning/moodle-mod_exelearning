@@ -323,7 +323,8 @@ final class package_manager {
      * export contains. Used by mod_form to reject an arbitrary .zip at submit time.
      *
      * @param \stored_file $file The uploaded package (.elpx or .zip).
-     * @return bool True when the archive contains content.xml at its root.
+     * @return bool True when the archive contains content.xml at its root and is within
+     *              the limits of what a package may unpack to.
      */
     public static function validate_content_xml(\stored_file $file): bool {
         return self::upload_error($file) === null;
@@ -338,15 +339,57 @@ final class package_manager {
      * 2729). Converting it is the editor's job, not this plugin's (DEC-194-02).
      *
      * @param \stored_file $file The uploaded package (.elpx or .zip).
-     * @return string|null `err_legacyelp`, `err_nocontentxml`, or null for a v4 package.
+     * @return string|null `err_legacyelp`, `err_nocontentxml`, `migrateextractfailed` (it
+     *                     would unpack to too much), or null for a v4 package.
      */
     public static function upload_error(\stored_file $file): ?string {
         $entries = $file->list_files(get_file_packer('application/zip'));
         $names = is_array($entries) ? array_column($entries, 'pathname') : [];
         if (in_array('content.xml', $names, true)) {
-            return null;
+            return self::exceeds_unpack_limits($file, $entries) ? 'migrateextractfailed' : null;
         }
         return in_array('contentv3.xml', $names, true) ? 'err_legacyelp' : 'err_nocontentxml';
+    }
+
+    /**
+     * Whether a package would unpack to more than any real one does.
+     *
+     * Moodle's packer has no limits. The largest real courses have 1,700 files, 100 folders,
+     * paths of 140 characters and 12 times the size of their ZIP. The size is limited as a
+     * ratio so that a course with long videos, which hardly compress, is never refused.
+     *
+     * @param \stored_file $file The package.
+     * @param \stdClass[] $entries Its entries, from list_files().
+     * @return bool
+     */
+    public static function exceeds_unpack_limits(\stored_file $file, array $entries): bool {
+        if (count($entries) > 10000) {
+            return true;
+        }
+        $room = max(10 * 1048576, 100 * $file->get_filesize());
+        $folders = [];
+        foreach ($entries as $entry) {
+            $room -= $entry->size;
+            // Moodle stores the folders of a path, with a slash on each side, and its name in 255 characters each.
+            $path = "/$entry->pathname";
+            $name = strrpos($path, '/') + 1;
+            if (
+                $entry->size < 0
+                || $room < 0
+                || \core_text::strlen(substr($path, 0, $name)) > 255
+                || \core_text::strlen(substr($path, $name)) > 255
+            ) {
+                return true;
+            }
+            // It also stores a record for each folder.
+            for ($dir = dirname($entry->pathname); $dir !== '.' && !isset($folders[$dir]); $dir = dirname($dir)) {
+                $folders[$dir] = true;
+            }
+            if (count($folders) > 10000) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -372,6 +415,14 @@ final class package_manager {
         $data = (object) ['revision' => $revision];
         $context = (object) ['id' => $contextid];
 
+        // The packer stores at most the size each entry declares, so the list is enough
+        // to refuse a package before anything is cleared or written.
+        $packer = get_file_packer('application/zip');
+        $entries = $package->list_files($packer);
+        if (!is_array($entries) || self::exceeds_unpack_limits($package, $entries)) {
+            throw new \moodle_exception('migrateextractfailed', 'mod_exelearning');
+        }
+
         // 3) Clear ONLY the target revision and extract into it (issue 73). Passing the
         // itemid scopes the wipe to content/{revision}/, so sibling revisions — in
         // particular the last validated one — survive until the caller prunes them after
@@ -379,7 +430,6 @@ final class package_manager {
         // view.php self-heal of the same revision idempotent.
         $fs->delete_area_files($context->id, 'mod_exelearning', 'content', (int) $data->revision);
 
-        $packer = get_file_packer('application/zip');
         $package->extract_to_storage(
             $packer,
             $context->id,

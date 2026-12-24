@@ -31,15 +31,27 @@ ODE 2.0 v4 with `content.xml`, accepted as `.elpx` or `.zip` (DEC-16-01).
 | Idempotent re-extract | `\mod_exelearning\local\package_manager::extract_stored()` (delegador `exelearning_extract_stored_package()`) | Clears prior content and re-extracts via Moodle's file packer; also injects the SCORM loader and patches save guards (serve-time transform, DEC-34-02 — see `docs/TRACKING.md`). |
 
 Extraction uses Moodle's `get_file_packer('application/zip')` and
-`stored_file::extract_to_storage()` (`\mod_exelearning\local\package_manager::extract_stored()`,
-and `read_content_xml()` in `classes/local/package.php:572-590`). The packer normalises entry paths, so a
-crafted `../` zip entry cannot escape the extraction directory (zip path traversal is
-the packer's responsibility, not re-implemented here).
+`stored_file::extract_to_storage()` (`\mod_exelearning\local\package_manager::extract_stored()`).
+The packer normalises entry paths, so a crafted `../` zip entry cannot escape the extraction
+directory (zip path traversal is the packer's responsibility, not re-implemented here).
+
+The packer has no limits, so `package_manager::exceeds_unpack_limits()` refuses a package
+from its list of entries, before anything is cleared or written, when:
+
+- it has more than 10,000 entries or 10,000 folders;
+- the name of a file, or its folders, are longer than the 255 characters that Moodle can store;
+- an entry declares a negative size; or
+- the entries add up to more than 100 times the size of the file (10 MB are always allowed).
+
+The largest real courses have 1,700 files, 100 folders, paths of 140 characters and 12 times
+the size of their ZIP. The form and the extraction answer with `migrateextractfailed`, so an
+activity whose stored package is over the limits keeps the content it already has. The scan
+of `content.xml` and the site migration treat such a package like one that cannot be read.
 
 ## Reading and parsing `content.xml`
 
-`package::read_content_xml()` (`classes/local/package.php:572-590`) extracts the zip to
-a request directory and reads the root `content.xml`. Parsing is **hybrid** (DEC-26-01):
+`package::read_content_xml()` copies the zip to a request directory and reads only its
+root `content.xml`, at most the size it declares. Parsing is **hybrid** (DEC-26-01):
 
 Grade sync consumes the explicit `status` and `items` returned by
 `scan_gradable_idevices()`. Only `SCAN_COMPLETE` permits removing missing columns.
@@ -118,6 +130,7 @@ The regex fallback applies the **same** rule via `idevice_reports_score()`
 |---------|-----------|----------|
 | **Accepted** | ZIP with a root `content.xml` (`.elpx` or `.zip`) | `package_manager::validate_content_xml()`; `mod_form.php:345-357` |
 | **Rejected at upload** | No `content.xml` | `mod_form.php:354-356` → `err_nocontentxml`, or `err_legacyelp` when the archive carries `contentv3.xml` (a legacy `.elp` project) |
+| **Rejected at upload** | Would unpack to more than the [limits](#validation-and-extraction) | `package_manager::upload_error()` → `migrateextractfailed` |
 | **Degraded (regex fallback)** | `content.xml` present but malformed XML | `load_dom()` logs the last libxml error → `detect_gradable_idevices_regex()`; the list is incomplete, so a sync removes nothing |
 | **Not parsed** | Not plain UTF-8, declarations inside the DOCTYPE, or over the [limits](#xml-security) | `detect_gradable_idevices()` returns `null` without a token scan; a sync keeps the existing columns |
 | **Not a manifest** | Well-formed, but no `ode` root or no page | `detect_gradable_idevices()` returns `null`; a sync keeps the existing columns |
@@ -145,6 +158,7 @@ stale" warning; the save is never blocked.
 | XXE / external entity | `content.xml` references an external entity or the external DTD | Loaded with `LIBXML_NONET` and **without** `LIBXML_DTDLOAD`/`LIBXML_NOENT`: external DTD never fetched, entities never substituted, no network | `classes/local/package.php:155` |
 | Billion-laughs (entity expansion) | Internal entity subset in the DOCTYPE | Document with an internal subset refused before it is parsed | `MANIFEST_START` in `classes/local/package.php` |
 | Size of the parsed tree | Tags, attributes, texts, namespace prefixes and hyphens of `content.xml` | [Limits](#xml-security) checked before parsing | `MAX_COST` and `SLOW_MARKUP` in `classes/local/package.php` |
+| Size of the unpacked package | Number, folders, path length and declared size of the entries | Refused before unpacking when over the [limits](#validation-and-extraction) | `package_manager::exceeds_unpack_limits()` |
 | Zip path traversal during extract | `../` entry names in the archive | Extraction via Moodle's file packer, which normalises entry paths | `package_manager::extract_stored()`; `classes/local/package.php:573-580` |
 | Malicious HTML in `htmlView` | Script/markup in package HTML | Package HTML runs only inside the same-origin **sandboxed** iframe (no top-navigation, no modals); the parser reads `htmlView` text but does not render it server-side | iframe `view.php:569-579`; parser reads text only `classes/local/package.php:288-292` |
 

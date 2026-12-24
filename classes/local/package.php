@@ -677,24 +677,26 @@ class package {
     /**
      * Reads `content.xml` from the stored ZIP.
      *
-     * @return string|null File contents, or null if not found.
+     * @return string|null File contents, or null if not found or if the package is over the
+     *                     limits of what it may unpack to.
      */
     private function read_content_xml(): ?string {
-        $tmpdir = make_request_directory();
-        // Extract ONLY content.xml, not the whole archive (media included) on every
-        // scan. The packer drops the $onlyfiles filter when handed a stored_file, so
-        // copy the archive out first and extract from the path (same as package_probe).
-        $ziptmp = $tmpdir . '/package.zip';
+        $entries = $this->file->list_files(get_file_packer('application/zip'));
+        if (!is_array($entries) || package_manager::exceeds_unpack_limits($this->file, $entries)) {
+            return null;
+        }
+        $index = array_search('content.xml', array_column($entries, 'pathname', 'index'), true);
+        if ($index === false) {
+            return null;
+        }
+        // Read ONLY content.xml, not the whole archive (media included) on every scan, and
+        // at most the size it declares, which is the one checked above.
+        $ziptmp = make_request_directory() . '/package.zip';
         $this->file->copy_content_to($ziptmp);
-        $extracted = get_file_packer('application/zip')->extract_to_pathname($ziptmp, $tmpdir, ['content.xml']);
-        if (!is_array($extracted)) {
-            return null;
-        }
-        $path = $tmpdir . '/content.xml';
-        if (!is_file($path)) {
-            return null;
-        }
-        $xml = file_get_contents($path);
+        $zip = new \ZipArchive();
+        // Over this size it is always over the limits.
+        $xml = $zip->open($ziptmp, \ZipArchive::RDONLY) === true && $zip->statIndex($index)['size'] <= 60 * self::MAX_COST
+            ? $zip->getFromIndex($index) : false;
         return $xml === false ? null : $xml;
     }
 }
