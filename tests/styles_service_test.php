@@ -145,6 +145,47 @@ final class styles_service_test extends advanced_testcase {
     }
 
     /**
+     * parse_config_xml() reads a config in UTF-16, and rejects a DOCTYPE in it too.
+     */
+    public function test_parse_config_xml_rejects_doctype_in_utf16(): void {
+        $config = '<config><name>ok</name></config>';
+        $utf16 = fn(string $xml): string => "\xFF\xFE" . mb_convert_encoding($xml, 'UTF-16LE', 'UTF-8');
+        $this->assertSame('ok', styles_service::parse_config_xml($utf16($config))['name']);
+
+        $this->expectException(\moodle_exception::class);
+        $this->expectExceptionMessage(get_string('stylesupload_badxml', 'mod_exelearning'));
+        styles_service::parse_config_xml($utf16('<!DOCTYPE config SYSTEM "config.dtd">' . $config));
+    }
+
+    /**
+     * An error of the parser that does not stop it gives no PHP warning.
+     */
+    public function test_parse_config_xml_gives_no_warnings(): void {
+        $config = '<config xml:id="1"><name>ok</name></config>';
+        $this->assertSame('ok', styles_service::parse_config_xml($config)['name']);
+    }
+
+    /**
+     * The errors of the parser are not kept: only whether it could read the document matters.
+     *
+     * @requires PHP 8.2
+     */
+    public function test_parse_config_xml_does_not_keep_parser_errors(): void {
+        $source = '<theme>' . str_repeat("\x01", 100000);
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+
+        try {
+            styles_service::parse_config_xml($source);
+            $this->fail('A config.xml that is not well-formed must throw');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('stylesupload_badxml', $e->errorcode);
+        }
+
+        $this->assertLessThan(5 * 1048576, memory_get_peak_usage() - $before);
+    }
+
+    /**
      * Build a minimal valid style ZIP (config.xml + one CSS) and return its path.
      *
      * @param string $name Style name for config.xml.
@@ -470,11 +511,11 @@ final class styles_service_test extends advanced_testcase {
     }
 
     /**
-     * Parsing XML takes many times its size in memory, so a config.xml may weigh up to 1 MB.
+     * Parsing XML takes many times its size in memory, so a config.xml may weigh up to 64 KB.
      */
     public function test_validate_zip_limits_the_size_of_config_xml(): void {
         $this->resetAfterTest();
-        $config = str_pad('<config><name>Acme</name></config>', 1048576);
+        $config = str_pad('<config><name>Acme</name></config>', 65536);
         $this->assertSame('', styles_service::validate_zip($this->make_zip64(['config.xml' => [$config]]))['prefix']);
 
         $this->expectExceptionMessage(get_string('stylesupload_badxml', 'mod_exelearning'));
