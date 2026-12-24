@@ -162,6 +162,28 @@ final class styles_service_test extends advanced_testcase {
     }
 
     /**
+     * Build a ZIP that can declare sizes ZipArchive would never write, and return its path.
+     *
+     * @param array $files [contents, declared size] by name; without a declared size, the real one.
+     * @return string
+     */
+    private function make_zip64(array $files): string {
+        $body = '';
+        $index = '';
+        foreach ($files as $name => $file) {
+            $packed = gzdeflate($file[0]);
+            $extra = pack('vvPP', 1, 16, $file[1] ?? strlen($file[0]), strlen($packed));
+            $header = pack('v5V3v2', 45, 0, 8, 0, 33, crc32($file[0]), 0xffffffff, 0xffffffff, strlen($name), strlen($extra));
+            $index .= "PK\x01\x02" . pack('v', 45) . $header . pack('v3V2', 0, 0, 0, 0, strlen($body)) . $name . $extra;
+            $body .= "PK\x03\x04" . $header . $name . $extra . $packed;
+        }
+        $end = pack('v4V2v', 0, 0, count($files), count($files), strlen($index), strlen($body), 0);
+        $zippath = make_temp_directory('mod_exelearning') . '/zip64-' . random_string(6) . '.zip';
+        file_put_contents($zippath, $body . $index . "PK\x05\x06" . $end);
+        return $zippath;
+    }
+
+    /**
      * install_from_zip() extracts the style, records it in the registry and lists it.
      */
     public function test_install_from_zip_registers_style(): void {
@@ -402,10 +424,61 @@ final class styles_service_test extends advanced_testcase {
      */
     public function test_validate_zip_rejects_oversize(): void {
         $this->resetAfterTest();
-        set_config('styles_max_zip_size', 1, 'exelearning');
+        $zippath = $this->make_style_zip('Too Big');
+        $size = filesize($zippath);
+        set_config('styles_max_zip_size', $size, 'exelearning');
+        $this->assertSame('', styles_service::validate_zip($zippath)['prefix']);
 
-        $this->expectException(\moodle_exception::class);
-        styles_service::validate_zip($this->make_style_zip('Too Big'));
+        // One byte less, so that only the cap on the ZIP itself can refuse it.
+        set_config('styles_max_zip_size', $size - 1, 'exelearning');
+        $this->expectExceptionMessage(get_string('stylesupload_toolarge', 'mod_exelearning', display_size($size - 1)));
+        styles_service::validate_zip($zippath);
+    }
+
+    /**
+     * validate_zip() also limits what the archive unpacks to: five times the
+     * allowed ZIP size.
+     */
+    public function test_validate_zip_limits_the_unpacked_size(): void {
+        $this->resetAfterTest();
+        set_config('styles_max_zip_size', 2000, 'exelearning');
+        $config = '<config><name>Acme</name></config>';
+        $room = 5 * 2000 - strlen($config);
+
+        $fits = $this->make_zip64(['config.xml' => [$config], 'img/' => [''], 'style.css' => [str_repeat(' ', $room)]]);
+        $this->assertSame('', styles_service::validate_zip($fits)['prefix']);
+
+        $toomuch = $this->make_zip64(['config.xml' => [$config], 'style.css' => [str_repeat(' ', $room + 1)]]);
+        $this->expectExceptionMessage(get_string('stylesupload_toolarge', 'mod_exelearning', display_size(10000)));
+        styles_service::validate_zip($toomuch);
+    }
+
+    /**
+     * A crafted entry can declare a negative size. It must not make room for the others.
+     */
+    public function test_validate_zip_rejects_a_negative_size(): void {
+        $this->resetAfterTest();
+        set_config('styles_max_zip_size', 2000, 'exelearning');
+
+        $zippath = $this->make_zip64([
+            'config.xml' => ['<config><name>Acme</name></config>'],
+            'readme.txt' => ['x', -100000],
+            'style.css' => [str_repeat(' ', 20000)],
+        ]);
+        $this->expectExceptionMessage(get_string('stylesupload_toolarge', 'mod_exelearning', display_size(10000)));
+        styles_service::validate_zip($zippath);
+    }
+
+    /**
+     * Parsing XML takes many times its size in memory, so a config.xml may weigh up to 1 MB.
+     */
+    public function test_validate_zip_limits_the_size_of_config_xml(): void {
+        $this->resetAfterTest();
+        $config = str_pad('<config><name>Acme</name></config>', 1048576);
+        $this->assertSame('', styles_service::validate_zip($this->make_zip64(['config.xml' => [$config]]))['prefix']);
+
+        $this->expectExceptionMessage(get_string('stylesupload_badxml', 'mod_exelearning'));
+        styles_service::validate_zip($this->make_zip64(['config.xml' => [$config . ' ']]));
     }
 
     /**

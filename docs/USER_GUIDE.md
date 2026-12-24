@@ -281,6 +281,7 @@ embedded editor:
 
 - **Style ZIP package** — upload an eXeLearning style package (`.zip`
   containing a valid `config.xml`). It is installed automatically on save.
+  The ZIP may weigh up to 20 MB and unpack to up to 100 MB.
 - **Uploaded styles** — enable, disable, or delete styles you have uploaded.
   Disabling hides a style from the editor without deleting it.
 - **Built-in styles** — enable or disable the editor's bundled styles

@@ -48,6 +48,9 @@ class styles_service {
     /** @var int Default max allowed ZIP size (20 MB). */
     const DEFAULT_MAX_ZIP_SIZE = 20971520;
 
+    /** @var int A style may unpack to this many times the allowed ZIP size. */
+    const MAX_UNPACKED_RATIO = 5;
+
     /** @var string[] Allow-list of extensions inside an uploaded style ZIP. */
     const ALLOWED_EXTENSIONS = [
         'css', 'js', 'map', 'svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico',
@@ -416,6 +419,8 @@ class styles_service {
         $configpath = null;
         $prefix = null;
         $entries = [];
+        $unpacked = 0;
+        $maxunpacked = self::MAX_UNPACKED_RATIO * self::get_max_zip_size();
 
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $stat = $zip->statIndex($i);
@@ -427,6 +432,13 @@ class styles_service {
             if (self::is_unsafe_zip_entry($name)) {
                 $zip->close();
                 throw new \moodle_exception('stylesupload_unsafe', 'mod_exelearning', '', $name);
+            }
+            // Extraction writes at most the size each entry declares. A crafted entry can
+            // declare a negative one, which would offset the others.
+            $unpacked += $stat['size'];
+            if ($stat['size'] < 0 || $unpacked > $maxunpacked) {
+                $zip->close();
+                throw new \moodle_exception('stylesupload_toolarge', 'mod_exelearning', '', display_size($maxunpacked));
             }
             $entries[] = $name;
             if (basename($name) === 'config.xml') {
@@ -463,7 +475,9 @@ class styles_service {
             }
         }
 
-        $configxml = $zip->getFromName($configpath);
+        // A config.xml takes a few KB. One over 1 MB is not read, so it is refused as invalid.
+        $configsize = $zip->statName($configpath)['size'];
+        $configxml = $configsize > 1048576 ? '' : $zip->getFromName($configpath);
         $zip->close();
         if ($configxml === false) {
             throw new \moodle_exception('stylesupload_configread', 'mod_exelearning');
