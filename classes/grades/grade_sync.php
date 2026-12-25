@@ -429,6 +429,10 @@ final class grade_sync {
             $d->pageid      = ($d->pageid === null)
                 ? null
                 : core_text::substr((string) $d->pageid, 0, 191);
+            // Only the start of these two goes in the names of the columns, which have 255
+            // characters: a long one would be cleaned and copied whole for each column.
+            $d->title       = core_text::substr((string) $d->title, 0, 1000);
+            $d->pagename    = core_text::substr((string) $d->pagename, 0, 1000);
             $unique[$key] = $d;
             $label = grade_item_manager::format_name($instance, $d);
             $labelcount[$label] = ($labelcount[$label] ?? 0) + 1;

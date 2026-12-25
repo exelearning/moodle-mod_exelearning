@@ -25,6 +25,7 @@
 
 namespace mod_exelearning\local\migration\source;
 
+use mod_exelearning\local\package_manager;
 use mod_exelearning\local\zip_utils;
 
 /**
@@ -42,7 +43,7 @@ use mod_exelearning\local\zip_utils;
  * Everything else is not migratable: legacy `.elp` (which carries `contentv3.xml`,
  * not `content.xml`), a source-less SCORM package, a plain web export with no
  * bundled source, more than one embedded `.elpx` (ambiguous), or a corrupt/
- * unreadable archive. The caller leaves the legacy activity untouched — the
+ * unreadable/oversized archive. The caller leaves the legacy activity untouched — the
  * migration never deletes the source, so a skipped package loses no data.
  *
  * Both source handlers (mod_exeweb, mod_exescorm) share this single detector so
@@ -63,8 +64,8 @@ final class package_probe {
     /**
      * Classifies a stored package by the eXeLearning source it carries.
      *
-     * Never extracts and never throws: an unreadable archive is downgraded to a
-     * nosource classification, matching the source_interface contract.
+     * Never extracts and never throws: an unreadable or oversized archive is downgraded
+     * to a nosource classification, matching the source_interface contract.
      *
      * @param \stored_file $pkg The stored legacy package (any zip/.elpx).
      * @param int|null $itemid Resolved package itemid, threaded back into the
@@ -74,8 +75,8 @@ final class package_probe {
     public static function classify(\stored_file $pkg, ?int $itemid = null): classification {
         // Read only the central directory (preflight-cheap): no extraction.
         $entries = $pkg->list_files(get_file_packer('application/zip'));
-        if (!is_array($entries)) {
-            // Corrupt or unreadable archive: nothing we can recover.
+        if (!is_array($entries) || package_manager::exceeds_unpack_limits($pkg, $entries)) {
+            // Corrupt, unreadable or oversized archive: nothing we can recover.
             return classification::nosource();
         }
 

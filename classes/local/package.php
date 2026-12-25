@@ -49,6 +49,29 @@ class package {
     public const SCAN_FAILED = 'failed';
 
     /**
+     * How a content.xml may start: plain UTF-8, nothing declared inside its DOCTYPE and an
+     * `ode` root. Single quotes, comments and a byte order mark are what other tools write.
+     */
+    private const MANIFEST_START = '~^(?:\xEF\xBB\xBF)?+'
+        . '(?:<\?xml\s+version\s*=\s*["\']1\.\d["\'](?:\s+encoding\s*=\s*["\']UTF-?8["\'])?+'
+        . '(?:\s+standalone\s*=\s*["\'](?:yes|no)["\'])?+\s*+\?>)?+'
+        . '(?:\s++|<!--(?>.*?-->)|<!DOCTYPE(?:[^\[>"\']|"[^"]*+"|\'[^\']*+\')*+>)*+'
+        . '<(?:[\w.-]+:)?ode[\s/>]~is';
+
+    /**
+     * A tag with more than 100 attributes, or a prefix with an address of 1,000 characters or more:
+     * real courses have up to 11 and 28. No `\s`: it depends on the locale.
+     */
+    private const SLOW_MARKUP = '~<[^ \t\r\n<>"\'=]++(?:[ \t\r\n]++[^ \t\r\n<>"\'=]++[ \t\r\n]*+=[ \t\r\n]*+'
+        . '(?:"[^"]*+"|\'[^\']*+\')){101}|xmlns:[^<>"\':=]++=[ \t\r\n]*+(?:"[^"]{1000}|\'[^\']{1000})~';
+
+    /** The start of an element or attribute whose name has a prefix: real courses have up to 20. */
+    private const PREFIXED_NAME = '~<[^ \t\r\n<>"\'=:/]++:|[ \t\r\n][^ \t\r\n<>"\'=:/]++:[^ \t\r\n<>"\'=:]++[ \t\r\n]*+=~';
+
+    /** Most that parsing a content.xml may cost, see scan_gradable_idevices(): twice the largest real course. */
+    private const MAX_COST = 1000000;
+
+    /**
      * Known gradable iDevice types — INFORMATIONAL ONLY (no longer the detection gate).
      *
      * Detection is now driven by the author's per-iDevice `isScorm` flag
@@ -158,36 +181,36 @@ class package {
             return $failed;
         }
 
+        // The memory of the tree, which PHP's own limit does not count, and the time to build it
+        // grow with its tags, attributes, texts and namespace prefixes, so these are counted
+        // first: exact only in plain UTF-8 without entities declared by the document itself. A
+        // comment also adds a thousandth of its length for each double hyphen inside it.
+        $cost = strlen($xml) / 60 + substr_count($xml, '<') + substr_count($xml, '=') + substr_count($xml, '&')
+            + 500 * substr_count($xml, 'xmlns:') + 10 * preg_match_all(self::PREFIXED_NAME, $xml);
+        $start = strpos($xml, '<!--');
+        while ($start !== false && $cost <= self::MAX_COST) {
+            $end = strpos($xml, '-->', $start + 4);
+            $end = $end === false ? strlen($xml) : $end;
+            $cost += ($end - $start) * substr_count($xml, '--', $start, $end - $start) / 1000;
+            // That end can be part of the next start, as in "<!--->".
+            $start = strpos($xml, '<!--', $end - 3);
+        }
+        if (
+            $cost > self::MAX_COST
+            || preg_match(self::MANIFEST_START, $xml) !== 1
+            || preg_match(self::SLOW_MARKUP, $xml) !== 0
+        ) {
+            debugging('mod_exelearning: content.xml is not a plain ODE manifest or is over the limits.', DEBUG_DEVELOPER);
+            return $failed;
+        }
+
         // Primary path: parse with a real XML parser so the structure traversal
         // is namespace-, entity- and CDATA-safe.
         $dom = $this->load_dom($xml);
         if ($dom === null) {
             // Not well-formed, but a broken eXeLearning export may still give up its
-            // iDevice tokens. Only a document that starts as one reaches the token
-            // scan: an `ode` root after the prolog, in UTF-8 (a byte order mark
-            // allowed) and without an internal DOCTYPE subset. Entity declarations
-            // live only in that subset, and a parsed document that has them is
-            // refused below, so its raw text must not be trusted instead.
-            // load_dom() already logged why we are here.
-            $prolog = '~^(?:\xEF\xBB\xBF)?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--.*?-->\s*|<!DOCTYPE[^>\[]*>\s*)*'
-                . '<(?:[\w.-]+:)?ode[\s/>]~s';
-            if (!preg_match($prolog, $xml)) {
-                return $failed;
-            }
+            // iDevice tokens. load_dom() already logged why we are here.
             return ['status' => self::SCAN_PARTIAL, 'items' => $this->detect_gradable_idevices_regex($xml)];
-        }
-
-        // Defence in depth: reject a document that declares its own internal
-        // entities (the only entity-expansion vector still reachable). The
-        // legitimate external `content.dtd` is never loaded, so it contributes no
-        // entities here and is unaffected. Such a document is refused outright:
-        // scanning its raw text instead would trust what was rejected.
-        if ($dom->doctype !== null && $dom->doctype->entities !== null && $dom->doctype->entities->length > 0) {
-            debugging(
-                'mod_exelearning: content.xml declares internal XML entities and was rejected for safety.',
-                DEBUG_DEVELOPER
-            );
-            return $failed;
         }
 
         // Every eXeLearning export has an `ode` root and at least one page. A
@@ -195,9 +218,9 @@ class package {
         // be known, so its empty result must not read as "no gradable iDevice". A
         // page is an `odeNavStructure` with a non-empty `odePageId` child, in both
         // serialisations (with or without the `odeNavStructures` wrapper): an id
-        // elsewhere, in metadata or a block, does not make a page.
+        // elsewhere, in metadata or a block, does not make a page. An id is only text.
         $xpath = new \DOMXPath($dom);
-        $pages = 'count(//*[local-name()="odeNavStructure"]/*[local-name()="odePageId"][normalize-space(.) != ""])';
+        $pages = 'count(//*[local-name()="odeNavStructure"]/*[local-name()="odePageId"][not(*)][normalize-space(.) != ""])';
         if ($dom->documentElement->localName !== 'ode' || $xpath->evaluate($pages) < 1) {
             debugging('mod_exelearning: content.xml is not an eXeLearning manifest with pages.', DEBUG_DEVELOPER);
             return $failed;
@@ -214,32 +237,29 @@ class package {
      * achieved by NOT passing LIBXML_DTDLOAD or LIBXML_NOENT, so libxml never
      * fetches the external DTD and never substitutes entities — XXE and
      * external-entity attacks are inert — while LIBXML_NONET forbids any network
-     * access. The only residual vector is an attacker-supplied *internal* entity
-     * subset (billion-laughs), which a genuine package never has, so the caller
-     * rejects a document that declares internal entities after parsing. On a
-     * not-well-formed document a single developer-level message records the first
-     * libxml error so the teacher-facing fallback is traceable in logs.
+     * access. The caller only passes a document without entities of its own, which
+     * a genuine package never has. On a not-well-formed document a single
+     * developer-level message records the last libxml error, the only one that PHP is
+     * asked to keep, so the teacher-facing fallback is traceable in logs.
      *
      * @param string $xml Raw content.xml.
      * @return \DOMDocument|null The loaded document, or null when it is not well-formed.
      */
     private function load_dom(string $xml): ?\DOMDocument {
-        $previous = libxml_use_internal_errors(true);
-        libxml_clear_errors();
+        $previous = libxml_use_internal_errors(false);
         $dom = new \DOMDocument();
-        $ok = $dom->loadXML($xml, LIBXML_NONET | LIBXML_COMPACT);
-        $errors = libxml_get_errors();
-        libxml_clear_errors();
+        // The options do not stop the warnings about an invalid `xml:id`.
+        $ok = @$dom->loadXML($xml, LIBXML_NONET | LIBXML_COMPACT | LIBXML_NOERROR | LIBXML_NOWARNING);
+        $error = libxml_get_last_error();
         libxml_use_internal_errors($previous);
 
         if ($ok === false) {
-            $first = $errors[0] ?? null;
             debugging(
                 sprintf(
                     'mod_exelearning: content.xml is not well-formed; a broken export falls back '
-                        . 'to the legacy scan. First libxml error (line %d): %s',
-                    $first ? (int) $first->line : 0,
-                    $first ? trim($first->message) : 'unknown'
+                        . 'to the legacy scan. Last libxml error (line %d): %s',
+                    $error ? (int) $error->line : 0,
+                    $error ? trim($error->message) : 'unknown'
                 ),
                 DEBUG_DEVELOPER
             );
@@ -266,19 +286,21 @@ class package {
      */
     private function detect_from_dom(\DOMDocument $dom): array {
         $xpath = new \DOMXPath($dom);
-        // Match by local name so a namespace prefix does not hide the markers.
-        $markers = $xpath->query(
-            '//*[local-name()="odePageId" or local-name()="pageName" or local-name()="odeIdeviceId"]'
-        );
+        // Match by local name so a namespace prefix does not hide the markers. All but the block are only text.
+        $names = '|odePageId|pageName|blockName|odeIdeviceId|';
+        $markers = $xpath->query('/descendant::*[local-name()="odePagStructure" or '
+            . 'not(*) and contains("' . $names . '", concat("|", local-name(), "|"))]');
         if ($markers === false || $markers->length === 0) {
             return [];
         }
 
-        // Pass 1: page-name map + per-iDevice page attribution, in document order.
+        // Pass 1: page-name map + page and block title of each iDevice, in document order. The
+        // title is the `blockName` of its `odePagStructure`; a flat document has no blocks.
         $pagenames = [];
         $devicenodes = [];
         $currentpage = '';
         $lastpageid = null;
+        $title = '';
         foreach ($markers as $node) {
             switch ($node->localName) {
                 case 'odePageId':
@@ -290,15 +312,21 @@ class package {
                         $pagenames[$lastpageid] = trim($node->textContent);
                     }
                     break;
+                case 'odePagStructure':
+                    $title = '';
+                    break;
+                case 'blockName':
+                    $title = trim($node->textContent);
+                    break;
                 default: // An odeIdeviceId element.
-                    $devicenodes[] = [$node, $currentpage];
+                    $devicenodes[] = [$node, $currentpage, $title];
             }
         }
 
         // Pass 2: read each iDevice's region and register the scored ones.
         $items = [];
         $order = 0;
-        foreach ($devicenodes as [$idnode, $page]) {
+        foreach ($devicenodes as [$idnode, $page, $title]) {
             $deviceid = trim($idnode->textContent);
             if ($deviceid === '') {
                 continue;
@@ -312,7 +340,7 @@ class package {
                 'idevicetype' => $type,
                 'pageid'      => $page,
                 'pagename'    => $pagenames[$page] ?? '',
-                'title'       => $this->block_title($idnode),
+                'title'       => $title,
                 'orderhint'   => $order++,
                 'contenthash' => $this->hash_idevice_block($blockxml),
             ];
@@ -322,33 +350,11 @@ class package {
     }
 
     /**
-     * Returns the title the author gave an iDevice: the `blockName` of the
-     * `odePagStructure` block that contains it. The flat `odeNavStructure`
-     * serialisation has no blocks, so it yields an empty title.
-     *
-     * @param \DOMNode $idnode The `odeIdeviceId` element.
-     * @return string The trimmed, entity-decoded title, or '' when there is none.
-     */
-    private function block_title(\DOMNode $idnode): string {
-        for ($node = $idnode->parentNode; $node instanceof \DOMElement; $node = $node->parentNode) {
-            if ($node->localName !== 'odePagStructure') {
-                continue;
-            }
-            foreach ($node->childNodes as $child) {
-                if ($child instanceof \DOMElement && $child->localName === 'blockName') {
-                    return trim($child->textContent);
-                }
-            }
-            return '';
-        }
-        return '';
-    }
-
-    /**
      * Collects one iDevice's content region from its `odeIdeviceId` node.
      *
      * The region is the id node plus its following siblings up to (but not
-     * including) the next `odeIdeviceId` or `odePageId`. That is the whole iDevice
+     * including) the next `odeIdeviceId` or `odePageId`, or one with an `odeIdeviceId`
+     * inside, so that no two regions share a node. That is the whole iDevice
      * in both serialisations: its loose siblings (type, jsonProperties, htmlView,
      * answers …) or, inside an `<odeComponent>`, the rest of the component after
      * the id. The serialised region is hashed; the jsonProperties/htmlView text
@@ -367,7 +373,11 @@ class package {
         for ($sib = $idnode->nextSibling; $sib !== null; $sib = $sib->nextSibling) {
             if ($sib->nodeType === XML_ELEMENT_NODE) {
                 $local = $sib->localName;
-                if ($local === 'odeIdeviceId' || $local === 'odePageId') {
+                if (
+                    $local === 'odeIdeviceId'
+                    || $local === 'odePageId'
+                    || $sib->getElementsByTagName('odeIdeviceId')->item(0) !== null
+                ) {
                     break;
                 }
                 if ($local === 'odeIdeviceTypeName' && $type === '') {
@@ -468,7 +478,9 @@ class package {
      * @return int|null The decrypted isScorm value, or null when absent/undecodable.
      */
     private function scan_datagame_isscorm(string $html): ?int {
-        if (!preg_match_all('~class="[^"]*DataGame[^"]*"[^>]*>(.*?)</div>~s', $html, $divs)) {
+        // The search ends at the first class with no `>` or `</div>` after it: the next ones have none either.
+        $pattern = '~class="(?=[^"]*")[^"]*DataGame[^"]*"[^>]*+(?:>(.*?)</div>|(*COMMIT)(*FAIL))~s';
+        if (!preg_match_all($pattern, $html, $divs)) {
             return null;
         }
         $max = null;
@@ -539,7 +551,7 @@ class package {
     private function hash_idevice_block(string $block): string {
         // Drop volatile metadata tags first (also matches namespaced variants).
         $normalised = preg_replace(
-            '~<(?:[\w.-]+:)?([a-zA-Z0-9_]*(?:[Dd]ate|[Mm]odified|[Tt]imestamp)[a-zA-Z0-9_]*)\b[^>]*>'
+            '~<(?:[\w.-]+:)?(?>([a-zA-Z0-9_]*(?:[Dd]ate|[Mm]odified|[Tt]imestamp)[a-zA-Z0-9_]*)\b)[^<>]*>'
                 . '[^<]*</(?:[\w.-]+:)?\1>~',
             '',
             $block
@@ -648,33 +660,38 @@ class package {
      * @return string|null The decoded payload, or null when the element is absent.
      */
     private function extract_tag(string $block, string $tag): ?string {
-        if (!preg_match('~<' . $tag . '>(.*?)</' . $tag . '>~s', $block, $m)) {
+        $start = strpos($block, "<$tag>");
+        $end = $start === false ? false : strpos($block, "</$tag>", $start);
+        if ($end === false) {
             return null;
         }
-        return html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $start += strlen("<$tag>");
+        return html_entity_decode(substr($block, $start, $end - $start), ENT_QUOTES | ENT_HTML5, 'UTF-8');
     }
 
     /**
      * Reads `content.xml` from the stored ZIP.
      *
-     * @return string|null File contents, or null if not found.
+     * @return string|null File contents, or null if not found or if the package is over the
+     *                     limits of what it may unpack to.
      */
     private function read_content_xml(): ?string {
-        $tmpdir = make_request_directory();
-        // Extract ONLY content.xml, not the whole archive (media included) on every
-        // scan. The packer drops the $onlyfiles filter when handed a stored_file, so
-        // copy the archive out first and extract from the path (same as package_probe).
-        $ziptmp = $tmpdir . '/package.zip';
+        $entries = $this->file->list_files(get_file_packer('application/zip'));
+        if (!is_array($entries) || package_manager::exceeds_unpack_limits($this->file, $entries)) {
+            return null;
+        }
+        $index = array_search('content.xml', array_column($entries, 'pathname', 'index'), true);
+        if ($index === false) {
+            return null;
+        }
+        // Read ONLY content.xml, not the whole archive (media included) on every scan, and
+        // at most the size it declares, which is the one checked above.
+        $ziptmp = make_request_directory() . '/package.zip';
         $this->file->copy_content_to($ziptmp);
-        $extracted = get_file_packer('application/zip')->extract_to_pathname($ziptmp, $tmpdir, ['content.xml']);
-        if (!is_array($extracted)) {
-            return null;
-        }
-        $path = $tmpdir . '/content.xml';
-        if (!is_file($path)) {
-            return null;
-        }
-        $xml = file_get_contents($path);
+        $zip = new \ZipArchive();
+        // Over this size it is always over the limits.
+        $xml = $zip->open($ziptmp, \ZipArchive::RDONLY) === true && $zip->statIndex($index)['size'] <= 60 * self::MAX_COST
+            ? $zip->getFromIndex($index) : false;
         return $xml === false ? null : $xml;
     }
 }

@@ -110,6 +110,57 @@ final class package_manager_test extends advanced_testcase {
     }
 
     /**
+     * Packages at the limits of what they may unpack to, and just past each one.
+     *
+     * @return array[] Size of the file, its entries as name => size, and the expected reason.
+     */
+    public static function unpack_limits_provider(): array {
+        $content = ['content.xml' => 0];
+        $many = $content + array_fill_keys(array_map(fn($i) => "f$i", range(1, 9999)), 0);
+        $folders = $content + array_fill_keys(array_map(fn($i) => $i . str_repeat('/a', 10), range(1, 1000)), 0);
+        return [
+            'a normal package' => [500000, $content + ['index.html' => 9000, 'libs/a.js' => 700000], null],
+            '10 MB in a small file' => [1, $content + ['a' => 10 * 1048576], null],
+            'one byte over 10 MB' => [1, $content + ['a' => 10 * 1048576 + 1], 'migrateextractfailed'],
+            '100 times the size of the file' => [200000, $content + ['a' => 15000000, 'b' => 5000000], null],
+            'one byte over 100 times' => [200000, $content + ['a' => 15000000, 'b' => 5000001], 'migrateextractfailed'],
+            'a negative size' => [1, $content + ['a' => -1], 'migrateextractfailed'],
+            '10,000 folders' => [1, $folders, null],
+            '10,001 folders' => [1, $folders + ['last/a' => 0], 'migrateextractfailed'],
+            'folders of 253 characters' => [1, $content + [str_repeat('ñ', 253) . '/a' => 0], null],
+            'folders of 254 characters' => [1, $content + [str_repeat('ñ', 254) . '/a' => 0], 'migrateextractfailed'],
+            'a name of 255 characters' => [1, $content + ['content/resources/' . str_repeat('ñ', 255) => 0], null],
+            'a name of 256 characters' => [1, $content + [str_repeat('ñ', 256) => 0], 'migrateextractfailed'],
+            'an entry without a name' => [1, $content + ['' => 0], null],
+            '10,000 entries' => [1, $many, null],
+            '10,001 entries' => [1, $many + ['last' => 0], 'migrateextractfailed'],
+            'over a limit, but a legacy project' => [1, ['contentv3.xml' => 11 * 1048576], 'err_legacyelp'],
+            'over a limit, without content.xml' => [1, ['index.html' => 11 * 1048576], 'err_nocontentxml'],
+        ];
+    }
+
+    /**
+     * A package that would unpack to more than any real one is refused in the form. A
+     * file that is no package keeps its own reason.
+     *
+     * @dataProvider unpack_limits_provider
+     * @param int $filesize Size of the file.
+     * @param int[] $sizes Declared size of each entry, by name.
+     * @param string|null $error The expected reason.
+     */
+    public function test_upload_error_limits_what_a_package_unpacks_to(int $filesize, array $sizes, ?string $error): void {
+        $file = $this->createStub(\stored_file::class);
+        $file->method('get_filesize')->willReturn($filesize);
+        $file->method('list_files')->willReturn(array_map(
+            fn($name, $size) => (object) ['pathname' => $name, 'size' => $size],
+            array_keys($sizes),
+            $sizes
+        ));
+
+        $this->assertSame($error, package_manager::upload_error($file));
+    }
+
+    /**
      * get_stored_package() finds the stored archive regardless of its itemid and
      * returns the most recent one (highest itemid) when several exist — the form
      * stores at 0, the editor at the revision, the Playground at 1.

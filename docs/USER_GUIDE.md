@@ -49,7 +49,8 @@ creates the gradebook columns for every gradable iDevice it detects.
 - **Description** — optional introduction text.
 - **Package file (.elpx)** — upload your eXeLearning v4 package here. Only one
   `.elpx` file is accepted. The package is extracted on the server and shown
-  with its native sidebar preserved. Projects saved by older versions of
+  with its native sidebar preserved. It may hold up to 10,000 files and unpack
+  to up to 100 times its own size. Projects saved by older versions of
   eXeLearning (`.elp`) are not accepted: open the project in the current
   eXeLearning (desktop or online), save it as `.elpx` and upload that file. The
   form says so under the field.

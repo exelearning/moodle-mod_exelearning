@@ -944,6 +944,27 @@ final class lib_test extends advanced_testcase {
     }
 
     /**
+     * Many columns can share a title and a page name that are much longer than the
+     * column names, without the sync taking longer for it.
+     */
+    public function test_sync_with_a_very_long_title(): void {
+        $instance = $this->create_activity(['name' => 'Unit', 'grademodel' => EXELEARNING_GRADEMODEL_PERITEM]);
+        $long = str_repeat('word ', 800000);
+        $devices = implode('', array_map(fn($i) => "<odeIdeviceId>id-$i</odeIdeviceId><odeIdeviceTypeName>form</odeIdeviceTypeName>"
+            . '<jsonProperties>{"isScorm":1}</jsonProperties>', range(1, 60)));
+        $xml = "<ode><odeNavStructure><odePageId>p</odePageId><pageName>$long</pageName><odePagStructure>"
+            . "<blockName>$long</blockName>$devices</odePagStructure></odeNavStructure></ode>";
+        $start = getrusage()['ru_utime.tv_sec'];
+
+        $delta = $this->resync_with_xml($instance, $xml);
+
+        $this->assertLessThan(5, getrusage()['ru_utime.tv_sec'] - $start);
+        $this->assertSame(60, $delta['added']);
+        $names = array_unique($this->gradebook_column_names($instance));
+        $this->assertSame([\core_text::substr('Unit · ' . $long, 0, 255)], array_values($names));
+    }
+
+    /**
      * An iDevice removed from the package loses its gradebook column and its row is
      * soft-deleted. When it comes back it reuses its row and itemnumber and counts as
      * changed (its old grades may no longer fit), and a new iDevice counts as added.

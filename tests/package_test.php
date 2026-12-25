@@ -540,19 +540,20 @@ final class package_test extends advanced_testcase {
             // A page has an id.
             '<ode><odeNavStructure><odePageId/></odeNavStructure></ode>' => package::SCAN_FAILED,
             '<ode><odeNavStructure><odePageId> </odePageId></odeNavStructure></ode>' => package::SCAN_FAILED,
+            '<ode><odeNavStructure><odePageId>p1<a/></odePageId></odeNavStructure></ode>' => package::SCAN_FAILED,
             // A page id outside the navigation structure is not a page.
             '<ode><odePageId>p1</odePageId></ode>' => package::SCAN_FAILED,
             '<ode><odeProperties><odePageId>p1</odePageId></odeProperties></ode>' => package::SCAN_FAILED,
-            // A byte order mark and the encodings XML allows read like UTF-8.
+            // Only UTF-8, with or without a byte order mark, is read.
             "\xEF\xBB\xBF" . $page => package::SCAN_COMPLETE,
             "\xEF\xBB\xBF" . $broken => package::SCAN_PARTIAL,
-            "\xFF\xFE" . mb_convert_encoding($page, 'UTF-16LE', 'UTF-8') => package::SCAN_COMPLETE,
-            '<?xml version="1.0" encoding="ISO-8859-1"?>' . $page => package::SCAN_COMPLETE,
+            "\xFF\xFE" . mb_convert_encoding($page, 'UTF-16LE', 'UTF-8') => package::SCAN_FAILED,
+            '<?xml version="1.0" encoding="ISO-8859-1"?>' . $page => package::SCAN_FAILED,
             // The external content.dtd of real exports is never loaded.
             '<!DOCTYPE ode SYSTEM "content.dtd">' . $page => package::SCAN_COMPLETE,
             '<!DOCTYPE ode SYSTEM "content.dtd">' . $broken => package::SCAN_PARTIAL,
-            // An internal subset without entities declares nothing the scan reads.
-            '<!DOCTYPE ode [ <!ELEMENT ode ANY> ]>' . $page => package::SCAN_COMPLETE,
+            // No real export has an internal subset, with entities or without.
+            '<!DOCTYPE ode [ <!ELEMENT ode ANY> ]>' . $page => package::SCAN_FAILED,
             // Text that only looks like a declaration does not keep a broken export from recovery.
             '<ode><!-- <!ENTITY x "y"> --><odeNavStructure><odePageId>p1</odePageId>' => package::SCAN_PARTIAL,
             // The token scan reads only what starts as an ODE manifest, in an ASCII-compatible
@@ -569,6 +570,195 @@ final class package_test extends advanced_testcase {
                 $this->assertDebuggingCalled();
             }
         }
+    }
+
+    /**
+     * Documents that start in the ways the scan reads, and in others that it does not.
+     *
+     * @return array[]
+     */
+    public static function manifest_start_provider(): array {
+        $page = '<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>';
+        $subset = '[ <!ELEMENT ode ANY> ]';
+        $root = fn(string $attributes) => str_replace('<ode>', "<ode$attributes>", $page);
+        $wide = fn(int $count) => $root(implode('', array_map(
+            fn($i) => $i % 2 ? " \u{E0}$i='\">'" : "\r\n\t\u{E0}$i = \"'>\"",
+            range(1, $count)
+        )));
+        $address = fn(int $length) => $root(' xmlns:a="' . str_repeat('u', $length) . '"');
+        $end = fn(string $xml, string $more) => str_replace('</ode>', $more . '</ode>', $xml);
+        // Adds up to 1,000,000: a sixtieth of its length, 500 for the prefix, 60 for the comment (a
+        // thousandth of its length) and one for each `<`, `&` and `=`, most of them in a text.
+        $full = $end($root(' xmlns:a="u"'), '<!--' . str_repeat('x', 59996) . '-->&amp;' . str_repeat('=', 979421));
+        $full = $end($full, str_repeat(' ', 60 * 20000 - strlen($full)));
+        return [
+            'as eXeLearning writes it' => [
+                '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<!DOCTYPE ode SYSTEM "content.dtd">' . "\n" . $page,
+                true,
+            ],
+            'without a DOCTYPE' => ['<?xml version="1.0" encoding="UTF-8"?>' . $page, true],
+            'single quotes' => ["<?xml version='1.0' encoding='utf8'?><!DOCTYPE ode SYSTEM 'content.dtd'>" . $page, true],
+            'byte order mark' => ["\xEF\xBB\xBF" . '<?xml version="1.0"?>' . $page, true],
+            'comment before the root' => ['<?xml version="1.0" standalone="no"?>' . "<!-- a [\n> -->$page", true],
+            'an id that is no name' => [str_replace('<ode>', '<ode><a xml:id="1"/>', $page), true],
+            'as much as allowed' => [$full, true],
+            'one character more' => [$end($full, ' '), false],
+            'hyphens in a text' => [$end($page, '<!---->' . str_repeat('-', 200000)), true],
+            'hyphens inside a comment' => [$end($page, '<!-- a --><![CDATA[<!--->' . str_repeat('-', 50000) . ']]>'), false],
+            'the same after a text' => [$end($page, '<![CDATA[<!--]]><!--->' . str_repeat('-', 50000) . '>'), false],
+            'names with a prefix' => [$end($page, str_repeat('<a:b/>', 100000)), false],
+            'attributes with a prefix' => [$end($page, str_repeat("<a b:c\n=''/>", 100000)), false],
+            'a prefix with an address of 999 characters' => [$address(999), true],
+            'a prefix with an address of 1,000 characters' => [$address(1000), false],
+            'the same between single quotes' => [$root(" xmlns:a\n=\t'" . str_repeat('u', 1000) . "'"), false],
+            'a prefix named in a text' => [$end($page, '<![CDATA["xmlns:a"' . str_repeat('u', 1000) . ']]>'), true],
+            'a tag with 100 attributes' => [$wide(100), true],
+            'a tag with 101 attributes' => [$wide(101), false],
+            'declarations in the DOCTYPE' => ['<!DOCTYPE ode ' . $subset . '>' . $page, false],
+            'declarations between comments' => ['<!-- a --><!DOCTYPE ode ' . $subset . '><!-- b -->' . $page, false],
+            'declarations after a quote in a comment' => [
+                '<!DOCTYPE ode [<!-- " --><!ENTITY name "><ode ">]>' . $page,
+                false,
+            ],
+            'declarations after a literal with a tag' => ['<!DOCTYPE ode SYSTEM "a><ode " ' . $subset . '>' . $page, false],
+            'UTF-16' => ["\xFF\xFE" . mb_convert_encoding($page, 'UTF-16LE', 'UTF-8'), false],
+            'UTF-7' => ['<?xml version="1.0" encoding="UTF-7"?>' . $page, false],
+        ];
+    }
+
+    /**
+     * Only plain UTF-8 without declarations of its own and within the limits is parsed.
+     * Every real course is.
+     *
+     * @dataProvider manifest_start_provider
+     * @param string $xml The content.xml document.
+     * @param bool $read Whether the scan reads it.
+     */
+    public function test_scan_reads_only_plain_manifests(string $xml, bool $read): void {
+        $this->resetAfterTest();
+
+        $scan = (new package($this->make_package_file($xml)))->scan_gradable_idevices();
+
+        $this->assertSame($read ? package::SCAN_COMPLETE : package::SCAN_FAILED, $scan['status']);
+        if (!$read) {
+            $this->assertDebuggingCalled();
+        }
+    }
+
+    /**
+     * A document is refused when one of the patterns cannot check it.
+     */
+    public function test_scan_refuses_what_a_pattern_cannot_check(): void {
+        $this->resetAfterTest();
+        $page = '><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>';
+        $plain = new package($this->make_package_file('<ode' . $page));
+        $wide = new package($this->make_package_file('<ode a' . implode('="" a', range(1, 90)) . '=""' . $page));
+        $statuses = [$plain->scan_gradable_idevices()['status'], $wide->scan_gradable_idevices()['status']];
+        $this->assertSame([package::SCAN_COMPLETE, package::SCAN_COMPLETE], $statuses);
+
+        // Too few steps for the first pattern, and then only for the second one.
+        $jit = ini_set('pcre.jit', '0');
+        $limit = ini_set('pcre.backtrack_limit', '1');
+        $first = $plain->scan_gradable_idevices();
+        ini_set('pcre.backtrack_limit', '30');
+        $second = $wide->scan_gradable_idevices();
+        ini_set('pcre.jit', $jit);
+        ini_set('pcre.backtrack_limit', $limit);
+
+        $this->assertSame([package::SCAN_FAILED, package::SCAN_FAILED], [$first['status'], $second['status']]);
+        $this->assertDebuggingCalledCount(2);
+    }
+
+    /**
+     * Only the last parser error of a broken document is kept, for the developer log.
+     *
+     * @requires PHP 8.2
+     */
+    public function test_parser_errors_are_not_kept(): void {
+        $this->resetAfterTest();
+        $package = new package($this->make_package_file('<ode>' . str_repeat("\x01", 100000)));
+        $previous = libxml_use_internal_errors(true);
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+
+        $scan = $package->scan_gradable_idevices();
+
+        $this->assertLessThan(5 * 1048576, memory_get_peak_usage() - $before);
+        $this->assertSame(package::SCAN_PARTIAL, $scan['status']);
+        $this->assertStringNotContainsString('unknown', $this->getDebuggingMessages()[0]->message);
+        $this->assertDebuggingCalled();
+        $this->assertTrue(libxml_use_internal_errors($previous));
+    }
+
+    /**
+     * Documents within the limits that repeat one thing many times.
+     *
+     * @return array[]
+     */
+    public static function repeated_content_provider(): array {
+        $device = '<odeIdeviceId>a</odeIdeviceId><odeIdeviceTypeName>form</odeIdeviceTypeName>'
+            . '<jsonProperties>"isScorm":1</jsonProperties>';
+        return [
+            'iDevices in a block' => ['<odePagStructure>' . str_repeat($device, 10000) . '</odePagStructure>', 10000],
+            'iDevices inside each other' => [
+                str_repeat("<x>$device", 100) . str_repeat('a b ', 2400000) . str_repeat('</x>', 100),
+                100,
+            ],
+            'games without an end' => [$device . '<htmlView>' . str_repeat('class="DataGame"&gt;', 50000) . '</htmlView>', 1],
+            'games with an open tag' => [
+                $device . '<htmlView>' . str_repeat('class="DataGame"', 200000) . '&lt;/div&gt;</htmlView>',
+                1,
+            ],
+            'dates with an open tag' => [$device . '<p><![CDATA[' . str_repeat('<date ', 200000) . '>]]></p>', 1],
+            'names with many dates' => [$device . '<p><![CDATA[<' . str_repeat('date', 250000) . '>]]></p>', 1],
+            'fields without an end' => [$device . str_repeat('<htmlView>', 500000), 1],
+            'blocks in a page' => [
+                str_repeat("<odePagStructure><blockName>t</blockName>$device</odePagStructure>\n", 30000),
+                30000,
+            ],
+            'a class without its end' => [$device . '<htmlView>class="' . str_repeat('DataGame', 200000) . '</htmlView>', 1],
+        ];
+    }
+
+    /**
+     * The time a scan takes grows with the size of the document, not faster.
+     *
+     * @dataProvider repeated_content_provider
+     * @param string $content What the document has inside its root.
+     * @param int $count How many gradable iDevices it has.
+     */
+    public function test_scan_time_grows_with_size(string $content, int $count): void {
+        $this->resetAfterTest();
+        $xml = '<ode><odeNavStructure><odePageId>p</odePageId>' . $content . '</odeNavStructure></ode>';
+        $package = new package($this->make_package_file($xml));
+        $start = getrusage()['ru_utime.tv_sec'];
+
+        $scan = $package->scan_gradable_idevices();
+
+        $this->assertLessThan(5, getrusage()['ru_utime.tv_sec'] - $start);
+        $this->assertCount($count, $scan['items']);
+        $this->resetDebugging();
+    }
+
+    /**
+     * A content.xml that is over the limits by its size alone is not read: there is no
+     * message about what it holds.
+     */
+    public function test_does_not_read_a_content_xml_over_60_mb(): void {
+        $this->resetAfterTest();
+        $zippath = make_request_directory() . '/large.elpx';
+        // The second file keeps the package within what it may unpack to.
+        get_file_packer('application/zip')->archive_to_pathname(
+            ['content.xml' => [str_repeat('x', 60000001)], 'a' => [random_bytes(700000)]],
+            $zippath
+        );
+        $file = get_file_storage()->create_file_from_pathname([
+            'contextid' => \context_system::instance()->id, 'component' => 'mod_exelearning',
+            'filearea' => 'package', 'itemid' => 0, 'filepath' => '/', 'filename' => 'large.elpx',
+        ], $zippath);
+
+        $this->assertSame(package::SCAN_FAILED, (new package($file))->scan_gradable_idevices()['status']);
+        $this->assertDebuggingNotCalled();
     }
 
     /**
@@ -703,6 +893,53 @@ final class package_test extends advanced_testcase {
         foreach ($detected as $item) {
             $this->assertSame('', $item->title);
         }
+    }
+
+    /**
+     * A block without a name does not take the title of the one before it.
+     */
+    public function test_each_block_has_its_own_title(): void {
+        $this->resetAfterTest();
+        $device = fn(string $id) => "<odeIdeviceId>$id</odeIdeviceId><odeIdeviceTypeName>form</odeIdeviceTypeName>"
+            . '<jsonProperties>"isScorm":1</jsonProperties>';
+        $xml = '<ode><odeNavStructure><odePageId>p</odePageId>'
+            . '<odePagStructure><blockName> One &amp; two </blockName>' . $device('a') . $device('b') . '</odePagStructure>'
+            . '<odePagStructure>' . $device('c') . '</odePagStructure></odeNavStructure></ode>';
+
+        $titles = array_column($this->detect_raw($xml), 'title');
+
+        $this->assertSame(['One & two', 'One & two', ''], $titles);
+    }
+
+    /**
+     * What an iDevice holds ends where another one starts, also inside one of its own tags.
+     */
+    public function test_idevice_inside_another_is_not_part_of_it(): void {
+        $this->resetAfterTest();
+        $device = fn(string $id, string $text) => "<odeIdeviceId>$id</odeIdeviceId><odeIdeviceTypeName>form</odeIdeviceTypeName>"
+            . "<jsonProperties>\"isScorm\":1</jsonProperties><htmlView>$text</htmlView>";
+        $scan = fn(string $text) => array_column($this->detect_raw('<ode><odeNavStructure><odePageId>p</odePageId>'
+            . $device('a', 'A') . '<x><y/>' . $device('b', $text) . '</x></odeNavStructure></ode>'), 'contenthash', 'objectid');
+
+        $before = $scan('B');
+        $after = $scan('C');
+
+        $this->assertSame(['a', 'b'], array_keys($before));
+        $this->assertSame($before['a'], $after['a']);
+        $this->assertNotSame($before['b'], $after['b']);
+    }
+
+    /**
+     * An id is only text: an element with others inside is not one.
+     */
+    public function test_an_id_holds_only_text(): void {
+        $this->resetAfterTest();
+        $rest = '<odeIdeviceTypeName>form</odeIdeviceTypeName><jsonProperties>"isScorm":1</jsonProperties>';
+
+        $items = $this->detect_raw('<ode><odeNavStructure><odePageId>p</odePageId>'
+            . "<x><odeIdeviceId>a<b/></odeIdeviceId>$rest</x><x><odeIdeviceId>c</odeIdeviceId>$rest</x></odeNavStructure></ode>");
+
+        $this->assertSame(['c'], array_column($items, 'objectid'));
     }
 
     /**
@@ -879,6 +1116,64 @@ final class package_test extends advanced_testcase {
         foreach ($leaked as $path) {
             $this->assertNotSame('unextracted-media.bin', $path->getFilename());
         }
+    }
+
+    /**
+     * The entry is found by the name that Moodle gives it, which has no leading slash.
+     */
+    public function test_reads_content_xml_with_a_leading_slash(): void {
+        $this->resetAfterTest();
+
+        $xml = '<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>';
+        $zippath = make_request_directory() . '/slash.elpx';
+        $zip = new \ZipArchive();
+        $zip->open($zippath, \ZipArchive::CREATE);
+        $zip->addFromString('/content.xml', $xml);
+        $zip->close();
+        $file = get_file_storage()->create_file_from_pathname([
+            'contextid' => \context_system::instance()->id, 'component' => 'mod_exelearning',
+            'filearea' => 'package', 'itemid' => 0, 'filepath' => '/', 'filename' => 'slash.elpx',
+        ], $zippath);
+
+        $this->assertSame(package::SCAN_COMPLETE, (new package($file))->scan_gradable_idevices()['status']);
+    }
+
+    /**
+     * No more of content.xml is read than the size it declares, which is the one the
+     * limits of a package count.
+     */
+    public function test_reads_only_the_declared_size_of_content_xml(): void {
+        $this->resetAfterTest();
+
+        $xml = '<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>';
+        $zip = $this->make_package_file($xml . str_repeat('<', 1000))->get_content();
+        $zip = str_replace(pack('V', strlen($xml) + 1000), pack('V', strlen($xml)), $zip, $headers);
+        $this->assertSame(2, $headers);
+        $file = get_file_storage()->create_file_from_string([
+            'contextid' => \context_system::instance()->id, 'component' => 'mod_exelearning',
+            'filearea' => 'package', 'itemid' => 1, 'filepath' => '/', 'filename' => 'declared.elpx',
+        ], $zip);
+
+        $this->assertSame(package::SCAN_COMPLETE, (new package($file))->scan_gradable_idevices()['status']);
+    }
+
+    /**
+     * The content.xml of a package that would unpack to more than any real one is not read.
+     */
+    public function test_oversized_package_is_not_read(): void {
+        $this->resetAfterTest();
+
+        $zippath = make_request_directory() . '/zeros.elpx';
+        get_file_packer('application/zip')->archive_to_pathname([
+            'content.xml' => ['<ode><odeNavStructure><odePageId>p1</odePageId></odeNavStructure></ode>'],
+            'zeros.bin' => [str_repeat("\0", 11 * 1048576)],
+        ], $zippath);
+        $file = get_file_storage()->create_file_from_pathname([
+            'contextid' => \context_system::instance()->id, 'component' => 'mod_exelearning',
+            'filearea' => 'package', 'itemid' => 0, 'filepath' => '/', 'filename' => 'zeros.elpx',
+        ], $zippath);
+
+        $this->assertNull((new package($file))->detect_gradable_idevices());
     }
 
     /**

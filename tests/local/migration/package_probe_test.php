@@ -153,6 +153,20 @@ final class package_probe_test extends advanced_testcase {
     }
 
     /**
+     * A package that would unpack to more than any real one is reported nosource, so
+     * neither the package nor the .elpx it embeds is extracted.
+     */
+    public function test_oversized_package_is_nosource(): void {
+        foreach (['content.xml', 'content/elp.elpx'] as $source) {
+            $pkg = $this->createStub(\stored_file::class);
+            $pkg->method('get_filesize')->willReturn(1);
+            $pkg->method('list_files')->willReturn([(object) ['pathname' => $source, 'size' => 11 * 1048576]]);
+
+            $this->assertSame(migration_result::STATUS_NOSOURCE, package_probe::classify($pkg)->status);
+        }
+    }
+
+    /**
      * The resolved itemid is threaded back into the classification (exeweb fallback).
      */
     public function test_itemid_is_threaded_into_classification(): void {

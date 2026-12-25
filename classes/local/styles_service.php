@@ -475,9 +475,9 @@ class styles_service {
             }
         }
 
-        // A config.xml takes a few KB. One over 1 MB is not read, so it is refused as invalid.
+        // A config.xml takes a few KB. One over 64 KB is not read, so it is refused as invalid.
         $configsize = $zip->statName($configpath)['size'];
-        $configxml = $configsize > 1048576 ? '' : $zip->getFromName($configpath);
+        $configxml = $configsize > 65536 ? '' : $zip->getFromName($configpath);
         $zip->close();
         if ($configxml === false) {
             throw new \moodle_exception('stylesupload_configread', 'mod_exelearning');
@@ -505,11 +505,13 @@ class styles_service {
         if (preg_match('/<!(?:DOCTYPE|ENTITY)/i', $source)) {
             throw new \moodle_exception('stylesupload_badxml', 'mod_exelearning');
         }
-        $preverrors = libxml_use_internal_errors(true);
-        $xml = simplexml_load_string($source, 'SimpleXMLElement', LIBXML_NONET);
-        libxml_clear_errors();
+        $preverrors = libxml_use_internal_errors(false);
+        // The options do not stop the warnings about an invalid `xml:id`.
+        $xml = @simplexml_load_string($source, 'SimpleXMLElement', LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
         libxml_use_internal_errors($preverrors);
-        if ($xml === false) {
+        // The parsed document is checked too: the search above does not see a DOCTYPE in
+        // an encoding like UTF-16.
+        if ($xml === false || dom_import_simplexml($xml)->ownerDocument->doctype !== null) {
             throw new \moodle_exception('stylesupload_badxml', 'mod_exelearning');
         }
         $name = isset($xml->name) ? trim((string) $xml->name) : '';
