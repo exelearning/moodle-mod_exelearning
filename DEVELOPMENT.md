@@ -54,7 +54,7 @@ change so the test database is rebuilt.
 
 The tests rely on the data generator in `tests/generator/lib.php`, which builds
 each instance from the real ELPX fixture
-`research/fixtures/elpx/actividad-evaluable.elpx` (two gradable iDevices:
+`research/fixtures/corpus/valid/small-export.elpx` (two gradable iDevices:
 `trueorfalse` + `guess`).
 
 ## Code coverage

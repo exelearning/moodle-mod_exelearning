@@ -37,7 +37,7 @@ class mod_exelearning_generator extends \testing_module_generator {
      * Contains two gradable iDevices (trueorfalse + guess) so that
      * exelearning_sync_grade_items() detects two grade items.
      */
-    const DEFAULT_FIXTURE = 'research/fixtures/elpx/actividad-evaluable.elpx';
+    const DEFAULT_FIXTURE = 'research/fixtures/corpus/valid/small-export.elpx';
 
     /**
      * Create a new mod_exelearning instance backed by an ELPX package.

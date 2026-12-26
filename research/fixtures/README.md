@@ -23,7 +23,7 @@ sus tests de integración. Se replican aquí para que los experimentos de
 > `scorm/actividad-evaluable_scorm.zip`) y los árboles **extraídos** `web-export/really-simple_web/` y
 > `scorm-export/really-simple_scorm12/`. Las entradas de abajo se conservan como **documentación/evidencia**
 > (conteos esperados de DEC-13-10, análisis SCO de AN-005); los binarios se **regeneran** con la sección
-> «Cómo regenerar las fixtures». **Se conservan en disco** (en uso): `actividad-evaluable.elpx` (tests),
+> «Cómo regenerar las fixtures». **Se conservan en disco** (en uso):
 > `multipage-gradable.elpx` (tests), `superelpx.elpx` (`lib_test.php`), `scorm/actividad-evaluable_scorm.zip`
 > y `h5p/question-set-demo.h5p` (blueprint).
 
@@ -44,7 +44,7 @@ Fecha de la copia: **2026-05-28**.
 | `arrows.elpx` | 455 KB | Sample minimal con jerarquía. |
 | `really-simple-test-project.elpx` | 1.2 MB | Sample canónico de pruebas: 6 páginas en árbol, solo iDevices `text`. |
 | `contenido-prueba-estilos-cata.elpx` | 2.1 MB | Sample real de mayor tamaño: 56 páginas, 7 tipos de iDevice (`text`, `udl-content`, `scrambled-list`, `rubric`, `interactive-video`, `form`, `download-source-file`). Provisto por el usuario el 2026-05-18. Bueno para probar estilos, catalogación, paginación, search box y `scrambled-list` (potencialmente calificable). |
-| `actividad-evaluable.elpx` | 633 KB | **Sample canónico para EXP-002 (multi-grade-items)**: 1 página "Test 1" con **2 iDevices calificables** (`trueorfalse` + `guess`). IDs estables observados: `idevice-1779989968114-sevb8qqdy` y `idevice-1779990014981-upsl0qps2`. Generado por el usuario con eXeLearning v4 el 2026-05-28 — fuente directa para validar el flujo "1 paquete → 2 grade items". |
+| `actividad-evaluable.elpx` | 633 KB | *(Retirada 2026-12-26: la sustituye `corpus/valid/small-export.elpx`.)* **Sample canónico para EXP-002 (multi-grade-items)**: 1 página "Test 1" con **2 iDevices calificables** (`trueorfalse` + `guess`). IDs estables observados: `idevice-1779989968114-sevb8qqdy` y `idevice-1779990014981-upsl0qps2`. Generado por el usuario con eXeLearning v4 el 2026-05-28 — fuente directa para validar el flujo "1 paquete → 2 grade items". |
 | `actividad-evaluable_2.elpx` | 632 KB | **Fixture del bug "DataGame cifrado" (DEC-13-10)**: `trueorfalse` (config en texto plano → detectado siempre) + `discover` (config cifrada en `*-DataGame` → **antes ignorado, ahora detectado**). Esperado: **2/2** calificables. Provisto por el usuario 2026-06-08. |
 | `actividad-evaluable_3.elpx` | 952 KB | Igual familia: `trueorfalse`, `guess`, `form` (plano) + `discover`, `identify`, `classify` (cifrados) + 2 `text` no calificables. Esperado: **6/8** (antes 3/8). |
 | `actividad-evaluable4.elpx` | 722 KB | 2×`trueorfalse` + 2×`guess` (plano) + 2×`discover` (cifrado). Esperado: **6/6** (antes 4/6). |
@@ -74,6 +74,15 @@ Reproducción rápida del conteo (sin Moodle):
 
 `libs/common.js::decrypt` (cita upstream): `unescape(str)` y luego
 `String.fromCharCode(146 ^ str.charCodeAt(pos))` por carácter.
+
+### `corpus/` — paquetes compartidos
+
+Copias de [elpx-test-corpus](https://github.com/ateeducacion/elpx-test-corpus) (AGPL-3.0-or-later) con la
+ruta que tienen allí. `scripts/update-corpus.sh` las toma de la versión que fija; no editarlas a mano.
+
+- `valid/small-export.elpx` (370 KB): export completo de tres páginas con dos iDevices calificables
+  (`trueorfalse` y `guess`). Es el paquete por defecto de los tests y de la demo.
+- `entry-names.json`: nombres de fichero que un ZIP puede o no puede traer (`zip_utils_test.php`).
 
 ### `web-export/really-simple_web/` — export "sitio web estático" del proyecto anterior
 

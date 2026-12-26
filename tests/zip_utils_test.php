@@ -49,6 +49,24 @@ final class zip_utils_test extends advanced_testcase {
     }
 
     /**
+     * is_unsafe_zip_entry() agrees with the names of the shared corpus.
+     *
+     * Only paths: the package is stored in the file API, where a .php file does not run.
+     */
+    public function test_is_unsafe_zip_entry_with_corpus_names(): void {
+        global $CFG;
+        $json = file_get_contents($CFG->dirroot . '/mod/exelearning/research/fixtures/corpus/entry-names.json');
+        $names = array_filter(
+            json_decode($json, true)['names'],
+            fn(array $n): bool => $n['refuse'] === null || $n['refuse'] === 'UNSAFE_PATH'
+        );
+        $this->assertNotEmpty($names);
+        foreach ($names as $n) {
+            $this->assertSame($n['refuse'] !== null, zip_utils::is_unsafe_zip_entry($n['name']), $n['why']);
+        }
+    }
+
+    /**
      * assert_extraction_contained() accepts a normal nested tree of real files
      * and directories without raising.
      */

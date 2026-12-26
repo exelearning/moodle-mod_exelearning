@@ -54,6 +54,10 @@ final class zip_utils {
         if (preg_match('#^[a-zA-Z]+://#', $name)) {
             return true;
         }
+        // A Windows drive, and a NUL byte, where some systems cut the name.
+        if (preg_match('#^[a-zA-Z]:|\x00#', $name)) {
+            return true;
+        }
         if (preg_match('#(^|/)\.\.(/|$)#', $name)) {
             return true;
         }

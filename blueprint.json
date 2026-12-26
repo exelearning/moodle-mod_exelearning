@@ -112,9 +112,9 @@
         {
           "filearea": "package",
           "itemid":   0,
-          "filename": "actividad-evaluable.elpx",
+          "filename": "small-export.elpx",
           "data": {
-            "url": "https://raw.githubusercontent.com/{{REPO}}/{{REF}}/research/fixtures/elpx/actividad-evaluable.elpx"
+            "url": "https://raw.githubusercontent.com/{{REPO}}/{{REF}}/research/fixtures/corpus/valid/small-export.elpx"
           }
         }
       ]

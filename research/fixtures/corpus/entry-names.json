@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 1,
+  "names": [
+    {
+      "name": "index.html",
+      "refuse": null,
+      "why": "a file at the root"
+    },
+    {
+      "name": "content/resources/Página 1 (copia).html",
+      "refuse": null,
+      "why": "accents, spaces and parentheses"
+    },
+    {
+      "name": "content/resources/my..file.txt",
+      "refuse": null,
+      "why": "two dots inside a name do not climb"
+    },
+    {
+      "name": "..../a.txt",
+      "refuse": null,
+      "why": "four dots are a name"
+    },
+    {
+      "name": "a.b.c.css",
+      "refuse": null,
+      "why": "several extensions"
+    },
+    {
+      "name": "libs/jquery/jquery.min.js",
+      "refuse": null,
+      "why": "a script of the browser, not of the server"
+    },
+    {
+      "name": "flags/pl.png",
+      "refuse": null,
+      "why": "pl is the name, not the extension"
+    },
+    {
+      "name": "icons/chart.pl.png",
+      "refuse": null,
+      "why": "a server runs .pl only as the last extension"
+    },
+    {
+      "name": "d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/page.html",
+      "refuse": null,
+      "why": "20 folders"
+    },
+    {
+      "name": "",
+      "refuse": "UNSAFE_PATH",
+      "why": "empty"
+    },
+    {
+      "name": "../a.txt",
+      "refuse": "UNSAFE_PATH",
+      "why": "climbs out of the folder"
+    },
+    {
+      "name": "a/../../b.txt",
+      "refuse": "UNSAFE_PATH",
+      "why": "goes down and climbs out"
+    },
+    {
+      "name": "a/..",
+      "refuse": "UNSAFE_PATH",
+      "why": "ends climbing"
+    },
+    {
+      "name": "/etc/a.txt",
+      "refuse": "UNSAFE_PATH",
+      "why": "absolute"
+    },
+    {
+      "name": "C:/a.txt",
+      "refuse": "UNSAFE_PATH",
+      "why": "absolute on Windows"
+    },
+    {
+      "name": "..\\a.txt",
+      "refuse": "UNSAFE_PATH",
+      "why": "climbs out on Windows"
+    },
+    {
+      "name": "a\\b.txt",
+      "refuse": "UNSAFE_PATH",
+      "why": "a ZIP separates folders with /"
+    },
+    {
+      "name": "phar://a.txt",
+      "refuse": "UNSAFE_PATH",
+      "why": "a stream of PHP"
+    },
+    {
+      "name": "a\u0000.txt",
+      "refuse": "UNSAFE_PATH",
+      "why": "a NUL byte, where some systems cut the name"
+    },
+    {
+      "name": "d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/page.html",
+      "refuse": "PATH_TOO_DEEP",
+      "why": "21 folders"
+    },
+    {
+      "name": ".htaccess",
+      "refuse": "SERVER_CONFIG",
+      "why": "Apache"
+    },
+    {
+      "name": "content/resources/.HTACCESS",
+      "refuse": "SERVER_CONFIG",
+      "why": "in a folder and in capitals"
+    },
+    {
+      "name": ".user.ini",
+      "refuse": "SERVER_CONFIG",
+      "why": "PHP"
+    },
+    {
+      "name": "web.config",
+      "refuse": "SERVER_CONFIG",
+      "why": "IIS"
+    },
+    {
+      "name": "shell.php",
+      "refuse": "SERVER_SCRIPT",
+      "why": "PHP"
+    },
+    {
+      "name": "libs/shell.PHTML",
+      "refuse": "SERVER_SCRIPT",
+      "why": "PHP, in capitals"
+    },
+    {
+      "name": "shell.phar",
+      "refuse": "SERVER_SCRIPT",
+      "why": "PHP archive"
+    },
+    {
+      "name": "shell.php.txt",
+      "refuse": "SERVER_SCRIPT",
+      "why": "Apache with AddHandler runs .php in any position"
+    },
+    {
+      "name": "shell.php.",
+      "refuse": "SERVER_SCRIPT",
+      "why": "Windows drops the last dot"
+    },
+    {
+      "name": "shell.php ",
+      "refuse": "SERVER_SCRIPT",
+      "why": "Windows drops the last space"
+    },
+    {
+      "name": "run.cgi",
+      "refuse": "SERVER_SCRIPT",
+      "why": "CGI"
+    },
+    {
+      "name": "run.jsp",
+      "refuse": "SERVER_SCRIPT",
+      "why": "Java"
+    },
+    {
+      "name": "run.aspx",
+      "refuse": "SERVER_SCRIPT",
+      "why": "ASP.NET"
+    }
+  ]
+}
