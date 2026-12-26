@@ -195,7 +195,7 @@ final class lib_callbacks_test extends advanced_testcase {
             'itemid'    => $draftid,
             'filepath'  => '/',
             'filename'  => 'pkg.elpx',
-        ], $CFG->dirroot . '/mod/exelearning/research/fixtures/elpx/actividad-evaluable.elpx');
+        ], $CFG->dirroot . '/mod/exelearning/research/fixtures/corpus/valid/small-export.elpx');
 
         $data = (object) [
             'instance'     => $instance->id,

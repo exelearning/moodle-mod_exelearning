@@ -67,7 +67,7 @@ the top of this README and you'll get a fresh Moodle in your browser with:
 * A demo course `EXEDEMO` (_Demo eXeLearning · ejemplo de uso_).
 * Teacher account `teacher_demo / Demo!2026`.
 * Two enrolled students `alumno1`, `alumno2 / Demo!2026`.
-* An activity preloaded with `actividad-evaluable.elpx` (2 gradable iDevices:
+* An activity preloaded with `small-export.elpx` (2 gradable iDevices:
   `trueorfalse` + `guess`).
 
 Nothing to install locally; everything runs in the browser via WebAssembly.

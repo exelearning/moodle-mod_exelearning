@@ -109,7 +109,7 @@ final class package_manager_extract_test extends advanced_testcase {
             'itemid'    => $itemid,
             'filepath'  => '/',
             'filename'  => 'valid.elpx',
-        ], $CFG->dirroot . '/mod/exelearning/research/fixtures/elpx/actividad-evaluable.elpx');
+        ], $CFG->dirroot . '/mod/exelearning/research/fixtures/corpus/valid/small-export.elpx');
     }
 
     /**
@@ -168,7 +168,7 @@ final class package_manager_extract_test extends advanced_testcase {
     public function test_extract_stored_accepts_valid_package(): void {
         global $CFG;
         [$contextid, $revision] = $this->create_target();
-        $fixture = $CFG->dirroot . '/mod/exelearning/research/fixtures/elpx/actividad-evaluable.elpx';
+        $fixture = $CFG->dirroot . '/mod/exelearning/research/fixtures/corpus/valid/small-export.elpx';
         get_file_storage()->create_file_from_pathname([
             'contextid' => $contextid,
             'component' => 'mod_exelearning',
@@ -451,7 +451,7 @@ final class package_manager_extract_test extends advanced_testcase {
         package_manager::save_editor_package(
             $context,
             $exelearning,
-            $CFG->dirroot . '/mod/exelearning/research/fixtures/elpx/actividad-evaluable.elpx',
+            $CFG->dirroot . '/mod/exelearning/research/fixtures/corpus/valid/small-export.elpx',
             'valid.elpx',
             $USER
         );
@@ -482,7 +482,7 @@ final class package_manager_extract_test extends advanced_testcase {
             package_manager::save_editor_package(
                 $context,
                 $exelearning,
-                $CFG->dirroot . '/mod/exelearning/research/fixtures/elpx/actividad-evaluable.elpx',
+                $CFG->dirroot . '/mod/exelearning/research/fixtures/corpus/valid/small-export.elpx',
                 'big.elpx',
                 $teacher
             );

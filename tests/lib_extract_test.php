@@ -35,7 +35,7 @@ use advanced_testcase;
  */
 final class lib_extract_test extends advanced_testcase {
     /** @var string Base ELPX used when a test needs to seed extra files into a package. */
-    private const PACKAGE_WITH_RUNTIME_SOURCE = 'research/fixtures/elpx/actividad-evaluable.elpx';
+    private const PACKAGE_WITH_RUNTIME_SOURCE = 'research/fixtures/corpus/valid/small-export.elpx';
 
     /**
      * Creating an instance from the default ELPX fixture expands the package into
@@ -158,7 +158,7 @@ final class lib_extract_test extends advanced_testcase {
     public static function lms_export_provider(): array {
         return [
             'SCORM 1.2 export' => ['research/fixtures/scorm/actividad-evaluable_scorm.zip', true],
-            'editor .elpx'     => ['research/fixtures/elpx/actividad-evaluable.elpx', false],
+            'editor .elpx'     => ['research/fixtures/corpus/valid/small-export.elpx', false],
         ];
     }
 

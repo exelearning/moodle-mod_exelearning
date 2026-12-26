@@ -77,7 +77,7 @@ final class migration_service_test extends advanced_testcase {
      */
     private function fixture(): string {
         global $CFG;
-        return $CFG->dirroot . '/mod/exelearning/research/fixtures/elpx/actividad-evaluable.elpx';
+        return $CFG->dirroot . '/mod/exelearning/research/fixtures/corpus/valid/small-export.elpx';
     }
 
     /**

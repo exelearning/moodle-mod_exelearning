@@ -93,7 +93,7 @@ trait helper_trait {
      */
     protected function make_scorm_zip(array $elpxentries): string {
         global $CFG;
-        $fixture = $CFG->dirroot . '/mod/exelearning/research/fixtures/elpx/actividad-evaluable.elpx';
+        $fixture = $CFG->dirroot . '/mod/exelearning/research/fixtures/corpus/valid/small-export.elpx';
         $stage = make_request_directory();
         file_put_contents($stage . '/imsmanifest.xml', '<manifest></manifest>');
         $files = ['imsmanifest.xml' => $stage . '/imsmanifest.xml'];

@@ -165,12 +165,12 @@ Feature: View a mod_exelearning activity and its attempts report
   # confirmation page; pressing Continue exercises the capability + sesskey +
   # recalculation redirect path end to end.
   # The objectid is the trueorfalse iDevice of the default fixture
-  # (actividad-evaluable.elpx, itemnumber 1), so the seeded score produces one
+  # (small-export.elpx, itemnumber 1), so the seeded score produces one
   # attempt row that can be deleted, returning the report to its empty state.
   Scenario: A teacher deletes an attempt and the report returns to the empty state
     Given the following eXeLearning SCORM scores exist:
       | activity | user     | sessiontoken | objectid                        | score |
-      | exe1     | student1 | del-session  | idevice-1779989968114-sevb8qqdy | 75    |
+      | exe1     | student1 | del-session  | idevice-li7me7ub-5j6j2ihkv      | 75    |
     And I am on the "Evaluable unit" "exelearning activity" page logged in as teacher1
     When I follow "View attempts report"
     And I follow "Delete attempt"
@@ -207,8 +207,8 @@ Feature: View a mod_exelearning activity and its attempts report
       | exelearning | Grouped unit | C1     | exegrp   | 1         |
     And the following eXeLearning SCORM scores exist:
       | activity | user     | sessiontoken | objectid                        | score |
-      | exegrp   | student1 | grp-s1       | idevice-1779989968114-sevb8qqdy | 60    |
-      | exegrp   | student2 | grp-s2       | idevice-1779989968114-sevb8qqdy | 40    |
+      | exegrp   | student1 | grp-s1       | idevice-li7me7ub-5j6j2ihkv      | 60    |
+      | exegrp   | student2 | grp-s2       | idevice-li7me7ub-5j6j2ihkv      | 40    |
     When I am on the "Grouped unit" "exelearning activity" page logged in as teacher1
     And I follow "View attempts report"
     Then I should see "Student One"
@@ -218,11 +218,11 @@ Feature: View a mod_exelearning activity and its attempts report
   # offers the core dataformat selector (CSV/Excel/ODS/JSON). The empty-state
   # scenario above already asserts no selector appears with no attempts. The
   # objectid is the trueorfalse iDevice registered by the default fixture
-  # (actividad-evaluable.elpx); seeding it gives the report a row to export.
+  # (small-export.elpx); seeding it gives the report a row to export.
   Scenario: The attempts report offers a data download selector when attempts exist
     Given the following eXeLearning SCORM scores exist:
       | activity | user     | sessiontoken | objectid                        | score |
-      | exe1     | student1 | dl-session   | idevice-1779989968114-sevb8qqdy | 80    |
+      | exe1     | student1 | dl-session   | idevice-li7me7ub-5j6j2ihkv      | 80    |
     And I am on the "Evaluable unit" "exelearning activity" page logged in as teacher1
     When I follow "View attempts report"
     Then I should see "Download report data as"

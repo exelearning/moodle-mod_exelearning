@@ -481,7 +481,7 @@ final class lib_test extends advanced_testcase {
             'itemid'    => $draftid,
             'filepath'  => '/',
             'filename'  => 'replacement.elpx',
-        ], $CFG->dirroot . '/mod/exelearning/research/fixtures/elpx/actividad-evaluable.elpx');
+        ], $CFG->dirroot . '/mod/exelearning/research/fixtures/corpus/valid/small-export.elpx');
 
         $data = (object) [
             'instance'     => $instance->id,

@@ -18,7 +18,7 @@
  * mod_exelearning demo seed script.
  *
  * Creates a course, two students and a mod_exelearning activity backed by the
- * `actividad-evaluable.elpx` fixture. Idempotent: can be re-run without
+ * `small-export.elpx` fixture. Idempotent: can be re-run without
  * duplicating anything.
  *
  * Intended to be called from `POST_CONFIGURE_COMMANDS` in docker-compose,
@@ -59,7 +59,7 @@ $config = [
     ],
     'student_pass'      => 'Demo!2026',
     'activity_name'     => 'Actividad evaluable (demo)',
-    'fixture_path'      => $CFG->dirroot . '/mod/exelearning/research/fixtures/elpx/actividad-evaluable.elpx',
+    'fixture_path'      => $CFG->dirroot . '/mod/exelearning/research/fixtures/corpus/valid/small-export.elpx',
 ];
 
 // Session as admin.
