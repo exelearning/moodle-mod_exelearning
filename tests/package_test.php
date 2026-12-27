@@ -961,6 +961,29 @@ final class package_test extends advanced_testcase {
     }
 
     /**
+     * Every iDevice of eXeLearning 4.0.6 that can give a score is detected, wherever it keeps the
+     * option (the rubric only escapes its data), and has a name in the gradebook. The package is
+     * valid/graded-idevices of the shared corpus, one iDevice per page.
+     */
+    public function test_every_gradable_idevice_of_the_corpus_is_detected(): void {
+        global $CFG;
+        $this->resetAfterTest();
+        $zip = new \ZipArchive();
+        $zip->open($CFG->dirroot . '/mod/exelearning/research/fixtures/corpus/valid/graded-idevices.elpx', \ZipArchive::RDONLY);
+        $xml = $zip->getFromName('content.xml');
+        preg_match_all('~<odeIdeviceTypeName>([^<]+)<~', $xml, $types);
+        $this->assertCount(35, $types[1]);
+
+        // The regex fallback, which a broken export goes through, agrees.
+        foreach ([$xml, str_replace('</ode>', '', $xml)] as $manifest) {
+            $this->assertSame($types[1], array_column($this->detect_raw($manifest), 'idevicetype'));
+        }
+        foreach ($types[1] as $type) {
+            $this->assertTrue(get_string_manager()->string_exists("idevicetype:$type", 'mod_exelearning'), $type);
+        }
+    }
+
+    /**
      * The XML parser and the legacy regex fallback must agree on the detected
      * objectid set for real, well-formed packages: this proves the DOM rewrite did
      * not change behaviour on the formats that ship today.
