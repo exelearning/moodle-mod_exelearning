@@ -4,8 +4,8 @@
 # (for example valid/minimal.elpx) and run this script. Do not edit those files by hand.
 set -euo pipefail
 
-VERSION=0.6.0
-SHA256=4dc5608ef70cedb268d5a7c1c5cbe988f9ef5123466bfb44f62164ba39db2db9
+VERSION=0.6.1
+SHA256=061550c6b42127349a17fd29a01cd5252eb9c56a935cf23da5173c126747324c
 
 cd "$(dirname "$0")/../research/fixtures/corpus"
 tmp="$(mktemp -d)"

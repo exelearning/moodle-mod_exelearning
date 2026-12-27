@@ -118,6 +118,10 @@ class package {
         'challenge',
         'padlock',
         'geogebra-activity',
+        'adaptative-quiz',
+        'rubric',
+        '3dmol',
+        'electrical-circuits',
     ];
 
     /** @var \stored_file ELPX zip stored in the 'package' filearea. */
@@ -464,7 +468,7 @@ class package {
     }
 
     /**
-     * Reads `isScorm` from the encrypted `*-DataGame` div(s) of a decoded htmlView.
+     * Reads `isScorm` from the encrypted or escaped `*-DataGame` div(s) of a decoded htmlView.
      *
      * The "exe-game" iDevice family hides its whole config — including `isScorm` —
      * obfuscated inside a `<div class="…-DataGame …">`. Each game's `export/*.js`
@@ -485,8 +489,9 @@ class package {
         }
         $max = null;
         foreach ($divs[1] as $encoded) {
-            $json = $this->decrypt_datagame(trim($encoded));
-            $value = $this->scan_isscorm_flag($json);
+            // The rubric escapes its data but does not obfuscate it.
+            $value = $this->scan_isscorm_flag(rawurldecode($encoded))
+                ?? $this->scan_isscorm_flag($this->decrypt_datagame(trim($encoded)));
             if ($value !== null && ($max === null || $value > $max)) {
                 $max = $value;
             }

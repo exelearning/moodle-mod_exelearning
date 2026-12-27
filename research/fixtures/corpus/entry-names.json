@@ -32,6 +32,11 @@
       "why": "a script of the browser, not of the server"
     },
     {
+      "name": "html/php.html",
+      "refuse": null,
+      "why": "the page that eXeLearning exports when its title is PHP"
+    },
+    {
       "name": "flags/pl.png",
       "refuse": null,
       "why": "pl is the name, not the extension"
@@ -39,7 +44,7 @@
     {
       "name": "icons/chart.pl.png",
       "refuse": null,
-      "why": "a server runs .pl only as the last extension"
+      "why": "a chart of Poland: refusing .pl anywhere in a name refuses real files"
     },
     {
       "name": "d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/d/page.html",
