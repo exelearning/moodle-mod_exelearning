@@ -974,10 +974,11 @@ final class package_test extends advanced_testcase {
         preg_match_all('~<odeIdeviceTypeName>([^<]+)<~', $xml, $types);
         $this->assertCount(35, $types[1]);
 
+        $this->assertSame($types[1], array_column($this->detect_raw($xml), 'idevicetype'));
         // The regex fallback, which a broken export goes through, agrees.
-        foreach ([$xml, str_replace('</ode>', '', $xml)] as $manifest) {
-            $this->assertSame($types[1], array_column($this->detect_raw($manifest), 'idevicetype'));
-        }
+        $this->assertSame($types[1], array_column($this->detect_raw(str_replace('</ode>', '', $xml)), 'idevicetype'));
+        $this->assertDebuggingCalled();
+
         foreach ($types[1] as $type) {
             $this->assertTrue(get_string_manager()->string_exists("idevicetype:$type", 'mod_exelearning'), $type);
         }
