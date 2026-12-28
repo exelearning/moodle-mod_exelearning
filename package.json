@@ -10,7 +10,7 @@
     "test:js:coverage": "vitest run --coverage"
   },
   "devDependencies": {
-    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/core": "^10.2.0",
     "@stryker-mutator/vitest-runner": "^10.1.1",
     "@vitest/coverage-v8": "^5.1.2",
     "happy-dom": "^21.0.4",
