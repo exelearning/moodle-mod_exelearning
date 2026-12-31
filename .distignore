@@ -31,6 +31,7 @@ composer.phar
 # view.php) and ships; these dev-only Node files have no place in an installed plugin.
 package.json
 package-lock.json
+osv-scanner.toml
 vitest.config.mjs
 tests/js/*
 

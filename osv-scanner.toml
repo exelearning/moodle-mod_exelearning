@@ -1,0 +1,12 @@
+# Advisories without a compatible fix upstream. Each entry expires, so OSV-Scanner
+# reports it again on that date: check then whether the packages below have updated.
+
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+effectiveUntil = 2027-03-31
+reason = "minimatch in Stryker: development only, with patterns from this repository."
+
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249"
+effectiveUntil = 2027-03-31
+reason = "minimatch in Stryker: development only, with patterns from this repository."
