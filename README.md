@@ -3,7 +3,7 @@
 [![Moodle Plugin CI](https://github.com/exelearning/moodle-mod_exelearning/actions/workflows/ci.yml/badge.svg)](https://github.com/exelearning/moodle-mod_exelearning/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/exelearning/moodle-mod_exelearning/graph/badge.svg)](https://codecov.io/gh/exelearning/moodle-mod_exelearning)
 
-<a href="https://moodle-playground.com/?blueprint-url=https://raw.githubusercontent.com/exelearning/moodle-mod_exelearning/main/blueprint.json"><img src="https://raw.githubusercontent.com/ateeducacion/action-moodle-playground-pr-preview/refs/heads/main/assets/playground-preview-button.svg" alt="Preview in Moodle Playground" width="224"></a>
+<a href="https://moodle-playground.com/?blueprint-url=https://raw.githubusercontent.com/exelearning/moodle-mod_exelearning/main/blueprint.json"><img src="https://raw.githubusercontent.com/ateeducacion/action-moodle-playground-pr-preview/refs/heads/main/assets/playground-preview-button.svg" alt="Try it in Moodle Playground" width="224"></a>
 
 > ℹ️ The eXeLearning editor is fetched from the shared release and unpacked into the plugin when the playground boots, so the first load may take a few extra seconds. ELPX upload, viewer and preview work normally.
 
@@ -28,7 +28,7 @@ This plugin merges the best of two siblings:
   eXeLearning extensions; grades into a single aggregated column.
 
 `mod_exelearning` keeps the native sidebar AND splits the grade into independent
-columns per iDevice. Click the **Preview in Moodle Playground** badge above to try
+columns per iDevice. Click the **Try it in Playground** button above to try
 it without installing anything.
 
 ## Compatibility
@@ -60,7 +60,7 @@ please open an issue at <https://github.com/exelearning/exelearning/issues> (lab
 
 ## Quick test (no install)
 
-The fastest way to try this plugin is **Moodle Playground**. Click the badge at
+The fastest way to try this plugin is **Moodle Playground**. Click the button at
 the top of this README and you'll get a fresh Moodle in your browser with:
 
 * `mod_exelearning` installed.
