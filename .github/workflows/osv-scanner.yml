@@ -8,11 +8,13 @@ on:
     branches: ["main"]
     paths:
       - "package-lock.json"
+      - "osv-scanner.toml"
       - ".github/workflows/osv-scanner.yml"
   push:
     branches: ["main"]
     paths:
       - "package-lock.json"
+      - "osv-scanner.toml"
       - ".github/workflows/osv-scanner.yml"
   schedule:
     - cron: "57 5 * * 2"
@@ -27,7 +29,7 @@ jobs:
       actions: read
       contents: read
       security-events: write # Upload the SARIF results to code scanning
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@v2.8.1
 
   scan-main:
     if: github.event_name != 'pull_request'
@@ -35,6 +37,6 @@ jobs:
       actions: read
       contents: read
       security-events: write # Upload the SARIF results to code scanning
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.8.1
     with:
       fail-on-vuln: false
