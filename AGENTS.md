@@ -72,8 +72,8 @@ them. `.claude/skills/` links to the same canonical copy; `CLAUDE.md` points her
 `update-agent-skills.yml` proposes updates on Mondays or manual dispatch. Review
 prompt changes, provenance and licenses; do not auto-merge. PRs created with
 `GITHUB_TOKEN` do not trigger CI automatically. Maintainer preference: action version
-tags, never SHA pins; checkout `v7`, create-pull-request `v8`, and update-agent-skills
-`v13.3.3` until upstream publishes the floating `v13` tag.
+tags, not SHA pins (checkout `v7`, create-pull-request `v8`). The exception is
+`erseco/update-agent-skills`, pinned to a reviewed commit SHA with its version in a comment.
 
 ## Documentation and commands
 
